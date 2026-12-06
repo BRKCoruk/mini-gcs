@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mini GCS — Yer Kontrol İstasyonu</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot" id="brand-dot"></span>
+      <h1>Mini GCS</h1>
+      <span class="version">v0.1</span>
+    </div>
+
+    <div class="conn-controls">
+      <label class="field-label" for="backend-select">Kaynak</label>
+      <select id="backend-select">
+        <option value="mock" selected>Mock Simülatör</option>
+        <option value="mavlink">MAVLink UDP/Serial</option>
+      </select>
+
+      <label class="field-label" for="endpoint-input">Adres</label>
+      <input id="endpoint-input" type="text" value="mock://local" spellcheck="false" />
+
+      <button id="btn-connect" class="btn btn-primary" type="button">Bağlan</button>
+      <button id="btn-disconnect" class="btn btn-secondary" type="button" disabled>Kes</button>
+      <span id="conn-badge" class="badge badge-offline">BAĞLI DEĞİL</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="map-panel">
+      <div class="map-toolbar">
+        <span class="panel-title">Canlı Uçuş Haritası</span>
+        <div class="map-actions">
+          <button id="btn-center" class="btn btn-small" type="button">Drone'a Odakla</button>
+          <button id="btn-clear-track" class="btn btn-small" type="button">İzi Temizle</button>
+        </div>
+      </div>
+      <div id="map"></div>
+    </section>
+
+    <aside class="side-panel">
+      <section class="card">
+        <h2 class="panel-title">Telemetri</h2>
+        <div class="telemetry-grid">
+          <div class="metric">
+            <span class="metric-label">Uçuş Modu</span>
+            <span class="metric-value" id="val-mode">DISCONNECTED</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Arm Durumu</span>
+            <span class="metric-value" id="val-armed">DISARMED</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">İrtifa (Rel)</span>
+            <span class="metric-value" id="val-alt">0.0 m</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Yer Hızı</span>
+            <span class="metric-value" id="val-speed">0.0 m/s</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Yön (Heading)</span>
+            <span class="metric-value" id="val-heading">0.0°</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Pil</span>
+            <span class="metric-value" id="val-battery">0% (0.0V)</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">GPS Uydu</span>
+            <span class="metric-value" id="val-gps">0</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Konum</span>
+            <span class="metric-value mono" id="val-coords">0.00000, 0.00000</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="panel-title">Uçuş Komutları</h2>
+        <div class="altitude-row">
+          <label class="field-label" for="altitude-input">Hedef İrtifa (m)</label>
+          <input id="altitude-input" type="number" min="1" max="120" step="1" value="10" />
+        </div>
+        <div class="command-grid">
+          <button class="btn btn-warn" data-action="arm" type="button">ARM</button>
+          <button class="btn btn-secondary" data-action="disarm" type="button">DISARM</button>
+          <button class="btn btn-success" data-action="takeoff" type="button">TAKEOFF</button>
+          <button class="btn btn-primary" data-action="land" type="button">LAND</button>
+          <button class="btn btn-danger btn-wide" data-action="rtl" type="button">RTL (EVE DÖN)</button>
+        </div>
+      </section>
+
+      <section class="card log-card">
+        <h2 class="panel-title">Olay Günlüğü</h2>
+        <ul id="event-log" class="event-log"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

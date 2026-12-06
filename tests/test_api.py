@@ -56,3 +56,22 @@ def test_api_lifecycle_and_websocket_telemetry(tmp_path: Path) -> None:
         after = client.get("/api/state")
         assert after.status_code == 200
         assert after.json()["telemetry"]["connected"] is False
+
+
+def test_web_dashboard_and_static_assets_served(tmp_path: Path) -> None:
+    app = create_app(logs_dir=tmp_path)
+
+    with TestClient(app) as client:
+        home = client.get("/")
+        assert home.status_code == 200
+        assert "text/html" in home.headers["content-type"]
+        assert "Mini GCS" in home.text
+
+        js = client.get("/static/app.js")
+        assert js.status_code == 200
+        assert "WebSocket" in js.text
+
+        css = client.get("/static/style.css")
+        assert css.status_code == 200
+        assert "#map" in css.text
+

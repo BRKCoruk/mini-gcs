@@ -77,6 +77,12 @@ def test_web_dashboard_and_static_assets_served(tmp_path: Path) -> None:
         assert css.status_code == 200
         assert "#map" in css.text
 
+        leaflet_js = client.get("/static/vendor/leaflet/leaflet.js")
+        assert leaflet_js.status_code == 200
+
+        leaflet_css = client.get("/static/vendor/leaflet/leaflet.css")
+        assert leaflet_css.status_code == 200
+
 
 def test_mission_api_upload_start_and_clear(tmp_path: Path) -> None:
     app = create_app(logs_dir=tmp_path)

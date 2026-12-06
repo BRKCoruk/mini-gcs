@@ -53,7 +53,10 @@ def test_mavlink_message_parsing_updates_telemetry() -> None:
             hdg=18250,
         )
     )
-    adapter.handle_mavlink_message(FakeMessage("VFR_HUD", groundspeed=7.25, heading=183))
+    adapter.handle_mavlink_message(FakeMessage("VFR_HUD", groundspeed=7.25, heading=183, climb=1.85))
+    adapter.handle_mavlink_message(
+        FakeMessage("ATTITUDE", roll=math.radians(12.5), pitch=math.radians(-6.0))
+    )
     adapter.handle_mavlink_message(
         FakeMessage("SYS_STATUS", voltage_battery=15850, battery_remaining=84)
     )
@@ -67,6 +70,9 @@ def test_mavlink_message_parsing_updates_telemetry() -> None:
     assert state.lon == 32.9951
     assert state.alt_rel_m == 15.45
     assert state.groundspeed_mps == 7.25
+    assert state.climb_rate_mps == 1.85
+    assert state.roll_deg == pytest.approx(12.5, abs=0.1)
+    assert state.pitch_deg == pytest.approx(-6.0, abs=0.1)
     assert state.heading_deg == 183.0
     assert state.voltage_v == 15.85
     assert state.battery_pct == 84.0
@@ -123,19 +129,27 @@ def test_mavlink_statustext_bytes_parsed_cleanly() -> None:
 
 
 class _FakeMavSender:
-    def __init__(self) -> None:
+    def __init__(self, ack_queue=None) -> None:
         self.sent_calls: list[tuple[object, ...]] = []
+        self.cmd_calls: list[tuple[object, ...]] = []
+        self._ack_queue = ack_queue
 
     def set_position_target_local_ned_send(self, *args: object) -> None:
         self.sent_calls.append(args)
+
+    def command_long_send(self, *args: object) -> None:
+        self.cmd_calls.append(args)
+        if self._ack_queue is not None:
+            cmd = args[2]
+            self._ack_queue.put((cmd, mavutil.mavlink.MAV_RESULT_ACCEPTED))
 
 
 class _FakeConn:
     target_system = 1
     target_component = 1
 
-    def __init__(self) -> None:
-        self.mav = _FakeMavSender()
+    def __init__(self, ack_queue=None) -> None:
+        self.mav = _FakeMavSender(ack_queue=ack_queue)
 
 
 def test_mavlink_send_velocity_body_encoding_and_guards() -> None:
@@ -162,4 +176,25 @@ def test_mavlink_send_velocity_body_encoding_and_guards() -> None:
     assert last_call[4] == 0x05C7
     assert last_call[8:11] == (1.2, -0.3, 0.4)
     assert last_call[15] == pytest.approx(math.radians(20.0))
+
+
+def test_mavlink_set_mode_validation_and_packet() -> None:
+    adapter = MavlinkDroneAdapter(ack_timeout_s=0.2)
+    assert not adapter.set_mode("GUIDED").ok
+
+    fake_conn = _FakeConn(ack_queue=adapter._cmd_ack_queue)
+    adapter._conn = fake_conn
+    adapter._state.connected = True
+
+    assert not adapter.set_mode("INVALID_MODE").ok
+    res = adapter.set_mode("loiter")
+    assert res.ok
+    last_cmd = fake_conn.mav.cmd_calls[-1]
+    assert last_cmd[2] == mavutil.mavlink.MAV_CMD_DO_SET_MODE
+    assert last_cmd[4] == float(mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED)
+    assert last_cmd[5] == 5.0
+
+    # Non-finite ATTITUDE / VFR_HUD values must not overwrite clean telemetry
+    adapter.handle_mavlink_message(FakeMessage("ATTITUDE", roll=0.1, pitch=float("nan")))
+    assert math.isfinite(adapter.get_telemetry().pitch_deg)
 

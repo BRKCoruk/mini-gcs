@@ -22,6 +22,9 @@ class TelemetryState:
     alt_rel_m: float = 0.0
     groundspeed_mps: float = 0.0
     heading_deg: float = 0.0
+    roll_deg: float = 0.0
+    pitch_deg: float = 0.0
+    climb_rate_mps: float = 0.0
     battery_pct: float = 0.0
     voltage_v: float = 0.0
     gps_satellites: int = 0

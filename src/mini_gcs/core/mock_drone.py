@@ -5,7 +5,7 @@ import math
 import threading
 import time
 
-from mini_gcs.core.adapter import DroneAdapter
+from mini_gcs.core.adapter import ALLOWED_FLIGHT_MODES, DroneAdapter
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
 # Legacy Phase 1 demo/unit-test simulator only; Phase 2+ tests must not import this module.
@@ -187,6 +187,23 @@ class MockDroneAdapter(DroneAdapter):
             self._state.timestamp_utc = utc_now_iso()
             return CommandResult(True, "rtl", "Returning to launch.")
 
+    def set_mode(self, mode: str) -> CommandResult:
+        """Switch the simulated flight mode from the allowed flight mode set."""
+        normalized = mode.strip().upper()
+        if normalized not in ALLOWED_FLIGHT_MODES:
+            allowed = ", ".join(ALLOWED_FLIGHT_MODES)
+            return CommandResult(False, "set_mode", f"Unsupported mode '{mode}'. Allowed: {allowed}.")
+        with self._lock:
+            if err := self._require_connected("set_mode"):
+                return err
+            if normalized != "GUIDED":
+                self._body_vel_cmd = None
+            if normalized in {"LAND", "RTL"}:
+                self._target_alt_m = 0.0
+            self._state.mode = normalized
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(True, "set_mode", f"Flight mode switched to {normalized}.")
+
     def set_speed(self, speed_mps: float) -> CommandResult:
         """Set target horizontal cruise speed in meters per second."""
         with self._lock:
@@ -336,6 +353,9 @@ class MockDroneAdapter(DroneAdapter):
                 self._step_rtl(dt)
             else:
                 self._state.groundspeed_mps = 0.0
+                self._state.climb_rate_mps = 0.0
+                self._state.roll_deg = 0.0
+                self._state.pitch_deg = 0.0
 
             if self._state.armed and (
                 self._state.alt_rel_m > 0.05
@@ -364,11 +384,17 @@ class MockDroneAdapter(DroneAdapter):
             self._target_alt_m = self._state.alt_rel_m
             self._state.heading_deg = round((self._state.heading_deg + yaw_rate_dps * dt) % 360.0, 1)
             self._state.groundspeed_mps = round(math.hypot(vn, ve), 2)
+            self._state.climb_rate_mps = round(-vz, 2)
+            self._state.pitch_deg = round(max(-20.0, min(20.0, -vx * 4.0)), 1)
+            self._state.roll_deg = round(max(-25.0, min(25.0, vy * 5.0 + yaw_rate_dps * 0.4)), 1)
             return
 
         if self._body_vel_cmd is not None:
             self._body_vel_cmd = None
             self._state.groundspeed_mps = 0.0
+            self._state.climb_rate_mps = 0.0
+            self._state.roll_deg = 0.0
+            self._state.pitch_deg = 0.0
 
         if self._state.alt_rel_m < self._target_alt_m - 0.05:
             self._state.alt_rel_m = min(
@@ -376,14 +402,20 @@ class MockDroneAdapter(DroneAdapter):
                 round(self._state.alt_rel_m + _CLIMB_RATE_MPS * dt, 3),
             )
             self._state.groundspeed_mps = 0.0
+            self._state.climb_rate_mps = _CLIMB_RATE_MPS
+            self._state.pitch_deg = 3.0
+            self._state.roll_deg = 0.0
             return
 
         self._state.alt_rel_m = round(self._target_alt_m, 3)
+        self._state.climb_rate_mps = 0.0
         omega = self._cruise_speed_mps / _PATROL_RADIUS_M
         self._orbit_angle = (self._orbit_angle + omega * dt) % (2.0 * math.pi)
         goal_n = _PATROL_RADIUS_M * math.cos(self._orbit_angle)
         goal_e = _PATROL_RADIUS_M * math.sin(self._orbit_angle)
         self._move_toward(goal_n, goal_e, self._cruise_speed_mps, dt)
+        self._state.roll_deg = round(min(18.0, self._cruise_speed_mps * 1.5), 1)
+        self._state.pitch_deg = round(-min(12.0, self._cruise_speed_mps * 0.9), 1)
 
     def _step_auto(self, dt: float) -> None:
         if not self._mission_waypoints or self._mission_index >= len(self._mission_waypoints):
@@ -437,14 +469,19 @@ class MockDroneAdapter(DroneAdapter):
 
     def _step_descend(self, dt: float) -> None:
         self._state.groundspeed_mps = 0.0
+        self._state.roll_deg = 0.0
         new_alt = self._state.alt_rel_m - _DESCENT_RATE_MPS * dt
         if new_alt <= 0.05:
             self._state.alt_rel_m = 0.0
+            self._state.climb_rate_mps = 0.0
+            self._state.pitch_deg = 0.0
             self._state.armed = False
             self._state.mode = "STABILIZE"
             self._target_alt_m = 0.0
         else:
             self._state.alt_rel_m = round(new_alt, 3)
+            self._state.climb_rate_mps = -_DESCENT_RATE_MPS
+            self._state.pitch_deg = 1.5
 
     def _move_toward(self, goal_n: float, goal_e: float, speed_mps: float, dt: float) -> None:
         dn = goal_n - self._north_m

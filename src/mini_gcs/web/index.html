@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Mini GCS — Yer Kontrol İstasyonu</title>
+  <title>Mini GCS — Yer Kontrol Kokpiti</title>
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -12,7 +12,7 @@
     <div class="brand">
       <span class="brand-dot" id="brand-dot"></span>
       <h1>Mini GCS</h1>
-      <span class="version">v0.4</span>
+      <span class="version">v0.5</span>
     </div>
 
     <div class="conn-controls">
@@ -31,164 +31,291 @@
     </div>
   </header>
 
+  <section id="preflight-bar" class="preflight-bar" aria-label="Uçuş Öncesi Kontrol Listesi">
+    <div class="preflight-pills">
+      <span class="pf-pill pf-fail" id="pf-conn">Bağlantı: Kapalı</span>
+      <span class="pf-pill pf-fail" id="pf-gps">GPS: 0 uydu</span>
+      <span class="pf-pill pf-fail" id="pf-bat">Pil: %0</span>
+      <span class="pf-pill pf-fail" id="pf-mode">Mod: DISCONNECTED</span>
+      <span class="pf-pill pf-warn" id="pf-cam">Kamera: Kapalı</span>
+    </div>
+    <span class="pf-summary pf-fail" id="pf-summary">EKSİK VAR</span>
+  </section>
+
   <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
 
+  <div id="replay-banner" class="replay-banner hidden" role="status">
+    <span>KAYIT TEKRARI MODU — Canlı uçuş değildir</span>
+    <button id="btn-replay-banner-exit" class="btn btn-small btn-secondary" type="button">Tekrarı Kapat</button>
+  </div>
+
   <main class="workspace">
-    <div class="left-column">
-      <section class="map-panel">
-        <div class="map-toolbar">
-          <span class="panel-title">Canlı Uçuş Haritası</span>
-          <div class="map-actions">
-            <button id="btn-center" class="btn btn-small" type="button">Drone'a Odakla</button>
-            <button id="btn-clear-track" class="btn btn-small" type="button">İzi Temizle</button>
-          </div>
+    <section class="cockpit-stage">
+      <div class="stage-toolbar">
+        <span class="panel-title" id="stage-title">Kokpit Ana Sahne (Harita)</span>
+        <div class="map-actions">
+          <button id="btn-swap-view" class="btn btn-small btn-primary" type="button">Harita ↔ Kamera Değiştir</button>
+          <button id="btn-center" class="btn btn-small" type="button">Drone'a Odakla</button>
+          <button id="btn-clear-track" class="btn btn-small" type="button">İzi Temizle</button>
         </div>
-        <div id="map"></div>
-      </section>
+      </div>
 
-      <section class="card vision-panel">
-        <div class="vision-header">
-          <h2 class="panel-title">Canlı Kamera &amp; Hedef Tespiti</h2>
-          <span id="vision-badge" class="badge badge-offline">KAPALI</span>
+      <div class="stage-viewports">
+        <div id="pane-map" class="stage-pane pane-primary">
+          <div id="map"></div>
         </div>
 
-        <div class="vision-controls">
-          <input id="vision-source" type="text" value="samples/demo_targets.avi" spellcheck="false" title="Video yolu, kamera indeksi (0) veya RTSP URL" />
-          <select id="vision-color" aria-label="Hedef Rengi">
-            <option value="red" selected>Kırmızı Hedef</option>
-            <option value="blue">Mavi Hedef</option>
-            <option value="green">Yeşil Hedef</option>
-            <option value="yellow">Sarı Hedef</option>
-          </select>
-          <button id="btn-vision-start" class="btn btn-primary btn-small" type="button">Kamerayı Başlat</button>
-          <button id="btn-vision-stop" class="btn btn-secondary btn-small" type="button" disabled>Durdur</button>
-        </div>
+        <section id="pane-vision" class="stage-pane pane-pip card vision-panel">
+          <div class="vision-header">
+            <h2 class="panel-title">Canlı Kamera &amp; Hedef Tespiti</h2>
+            <span id="vision-badge" class="badge badge-offline">KAPALI</span>
+          </div>
 
-        <div class="vision-viewport">
-          <img id="vision-stream" class="hidden" alt="Canlı Kamera Akışı" />
-          <div id="vision-placeholder" class="vision-placeholder">Kamera kapalı — kaynak seçip başlatın</div>
-        </div>
+          <div class="vision-controls">
+            <input id="vision-source" type="text" value="samples/demo_targets.avi" spellcheck="false" title="Video yolu, kamera indeksi (0) veya RTSP URL" />
+            <select id="vision-color" aria-label="Hedef Rengi">
+              <option value="red" selected>Kırmızı Hedef</option>
+              <option value="blue">Mavi Hedef</option>
+              <option value="green">Yeşil Hedef</option>
+              <option value="yellow">Sarı Hedef</option>
+            </select>
+            <button id="btn-vision-start" class="btn btn-primary btn-small" type="button">Kamerayı Başlat</button>
+            <button id="btn-vision-stop" class="btn btn-secondary btn-small" type="button" disabled>Durdur</button>
+          </div>
 
-        <div class="vision-metrics">
-          <div class="metric">
-            <span class="metric-label">Merkez Sapma (dx, dy)</span>
-            <span class="metric-value" id="val-vision-offset">—</span>
+          <div class="vision-viewport">
+            <img id="vision-stream" class="hidden" alt="Canlı Kamera Akışı" />
+            <div id="vision-placeholder" class="vision-placeholder">Kamera kapalı — kaynak seçip başlatın</div>
           </div>
-          <div class="metric">
-            <span class="metric-label">Kare Hızı</span>
-            <span class="metric-value" id="val-vision-fps">0.0 FPS</span>
+
+          <div class="vision-metrics">
+            <div class="metric">
+              <span class="metric-label">Merkez Sapma</span>
+              <span class="metric-value" id="val-vision-offset">—</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Kare Hızı</span>
+              <span class="metric-value" id="val-vision-fps">0.0 FPS</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Gecikme</span>
+              <span class="metric-value" id="val-vision-latency">0.0 ms</span>
+            </div>
           </div>
-          <div class="metric">
-            <span class="metric-label">İşlem Gecikmesi</span>
-            <span class="metric-value" id="val-vision-latency">0.0 ms</span>
-          </div>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
+    </section>
 
     <aside class="side-panel">
-      <section class="card">
-        <h2 class="panel-title">Telemetri</h2>
-        <div class="telemetry-grid">
-          <div class="metric">
-            <span class="metric-label">Uçuş Modu</span>
-            <span class="metric-value" id="val-mode">DISCONNECTED</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Arm Durumu</span>
-            <span class="metric-value" id="val-armed">DISARMED</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">İrtifa (Rel)</span>
-            <span class="metric-value" id="val-alt">0.0 m</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Yer Hızı</span>
-            <span class="metric-value" id="val-speed">0.0 m/s</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Yön (Heading)</span>
-            <span class="metric-value" id="val-heading">0.0°</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Pil</span>
-            <span class="metric-value" id="val-battery">0% (0.0V)</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">GPS Uydu</span>
-            <span class="metric-value" id="val-gps">0</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Konum</span>
-            <span class="metric-value mono" id="val-coords">0.00000, 0.00000</span>
-          </div>
+      <section class="card pfd-card" id="pfd-card">
+        <div class="pfd-header">
+          <h2 class="panel-title">Yapay Ufuk (PFD)</h2>
+          <span class="mono pfd-att-text" id="pfd-att-text">ROLL +0.0° · PITCH +0.0°</span>
         </div>
+        <svg id="pfd-svg" viewBox="0 0 320 146" role="img" aria-label="Yapay Ufuk ve Pusula Göstergesi">
+          <defs>
+            <linearGradient id="sky-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#0f3d7a" />
+              <stop offset="100%" stop-color="#0284c7" />
+            </linearGradient>
+            <linearGradient id="ground-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#854d0e" />
+              <stop offset="100%" stop-color="#422006" />
+            </linearGradient>
+            <clipPath id="pfd-clip">
+              <rect x="52" y="20" width="216" height="106" rx="6" />
+            </clipPath>
+          </defs>
+
+          <!-- Üst Pusula Çubuğu -->
+          <rect x="96" y="2" width="128" height="16" rx="4" fill="#0b111a" stroke="#334155" stroke-width="1" />
+          <text id="pfd-hdg-text" x="160" y="13.5" text-anchor="middle" fill="#e6edf5" font-size="10" font-weight="700" font-family="monospace">HDG 000°</text>
+
+          <!-- Ufuk Alanı -->
+          <g clip-path="url(#pfd-clip)">
+            <g id="pfd-horizon-group" transform="translate(160, 73) rotate(0) translate(0, 0) translate(-160, -73)">
+              <rect x="-40" y="-180" width="400" height="253" fill="url(#sky-grad)" />
+              <rect x="-40" y="73" width="400" height="253" fill="url(#ground-grad)" />
+              <line x1="-40" y1="73" x2="360" y2="73" stroke="#f8fafc" stroke-width="1.6" />
+              <!-- Eğim Merdiveni (10° = 18px) -->
+              <line x1="128" y1="37" x2="192" y2="37" stroke="rgba(248,250,252,0.8)" stroke-width="1.2" />
+              <text x="197" y="40" fill="#e2e8f0" font-size="8" font-family="monospace">20</text>
+              <line x1="138" y1="55" x2="182" y2="55" stroke="rgba(248,250,252,0.8)" stroke-width="1.2" />
+              <text x="187" y="58" fill="#e2e8f0" font-size="8" font-family="monospace">10</text>
+              <line x1="138" y1="91" x2="182" y2="91" stroke="rgba(248,250,252,0.75)" stroke-width="1.2" stroke-dasharray="4 3" />
+              <text x="187" y="94" fill="#fde68a" font-size="8" font-family="monospace">-10</text>
+              <line x1="128" y1="109" x2="192" y2="109" stroke="rgba(248,250,252,0.75)" stroke-width="1.2" stroke-dasharray="4 3" />
+              <text x="197" y="112" fill="#fde68a" font-size="8" font-family="monospace">-20</text>
+            </g>
+            <!-- Sabit Uçak Nişangâhı -->
+            <path d="M132 73 L150 73 L154 78 M188 73 L170 73 L166 78" fill="none" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round" />
+            <circle cx="160" cy="73" r="2.2" fill="#fbbf24" />
+            <rect x="52" y="20" width="216" height="106" rx="6" fill="none" stroke="#334155" stroke-width="1.2" />
+          </g>
+
+          <!-- Sol Hız Kutusu -->
+          <rect x="2" y="48" width="46" height="48" rx="4" fill="#0b111a" stroke="#334155" stroke-width="1" />
+          <text x="25" y="61" text-anchor="middle" fill="#8ea0b8" font-size="8" font-family="sans-serif">SPD</text>
+          <text id="pfd-spd" x="25" y="77" text-anchor="middle" fill="#38bdf8" font-size="11.5" font-weight="700" font-family="monospace">0.0</text>
+          <text x="25" y="89" text-anchor="middle" fill="#8ea0b8" font-size="7.5" font-family="monospace">m/s</text>
+
+          <!-- Sağ İrtifa / Dikey Hız Kutusu -->
+          <rect x="272" y="44" width="46" height="56" rx="4" fill="#0b111a" stroke="#334155" stroke-width="1" />
+          <text x="295" y="56" text-anchor="middle" fill="#8ea0b8" font-size="8" font-family="sans-serif">ALT</text>
+          <text id="pfd-alt" x="295" y="71" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="700" font-family="monospace">0.0</text>
+          <text id="pfd-vs" x="295" y="88" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-family="monospace">+0.0m/s</text>
+        </svg>
       </section>
 
-      <section class="card">
-        <h2 class="panel-title">Uçuş Komutları</h2>
-        <div class="altitude-row">
-          <label class="field-label" for="altitude-input">Hedef İrtifa (m)</label>
-          <input id="altitude-input" type="number" min="1" max="120" step="1" value="10" />
-        </div>
-        <div class="speed-row">
-          <label class="field-label" for="speed-input">Hedef Hız (m/s)</label>
-          <div class="speed-controls">
-            <input id="speed-input" type="number" min="1" max="25" step="0.5" value="6" />
-            <button id="btn-set-speed" class="btn btn-small btn-primary" data-action="set_speed" type="button">Hızı Ayarla</button>
-          </div>
-        </div>
-        <div class="command-grid">
-          <button class="btn btn-warn" data-action="arm" type="button">ARM</button>
-          <button class="btn btn-secondary" data-action="disarm" type="button">DISARM</button>
-          <button class="btn btn-success" data-action="takeoff" type="button">TAKEOFF</button>
-          <button class="btn btn-primary" data-action="land" type="button">LAND</button>
-          <button class="btn btn-danger btn-wide" data-action="rtl" type="button">RTL (EVE DÖN)</button>
-        </div>
-      </section>
+      <nav class="cockpit-tabs" role="tablist" aria-label="Kokpit Sekmeleri">
+        <button class="tab-btn active" data-tab="flight" type="button" role="tab">Uçuş</button>
+        <button class="tab-btn" data-tab="mission" type="button" role="tab">Rota</button>
+        <button class="tab-btn" data-tab="guidance" type="button" role="tab">Takip</button>
+        <button class="tab-btn" data-tab="replay" type="button" role="tab">Kayıt</button>
+      </nav>
 
-      <section class="card guidance-card">
-        <div class="vision-header">
-          <h2 class="panel-title">Otonom Hedef Takibi</h2>
-          <span id="guidance-badge" class="badge badge-offline">KAPALI</span>
-        </div>
-        <div class="guidance-controls">
-          <select id="guidance-mount" aria-label="Kamera Yerleşimi">
-            <option value="forward" selected>Öne Bakan (Takip)</option>
-            <option value="downward">Aşağı Bakan (Ortalama)</option>
-          </select>
-          <button id="btn-guidance-start" class="btn btn-success btn-small" type="button">Takibi Başlat</button>
-          <button id="btn-guidance-stop" class="btn btn-danger btn-small" type="button" disabled>Takibi Kes (Acil Dur)</button>
-        </div>
-        <div class="guidance-metrics">
-          <div class="metric">
-            <span class="metric-label">Gövde Hızı / Yaw</span>
-            <span class="metric-value mono" id="val-guidance-vel">0.0 / 0.0 / 0.0 | 0°/s</span>
+      <div id="tab-flight" class="tab-pane active">
+        <section class="card">
+          <div class="telemetry-grid">
+            <div class="metric">
+              <span class="metric-label">Uçuş Modu</span>
+              <span class="metric-value" id="val-mode">DISCONNECTED</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Arm Durumu</span>
+              <span class="metric-value" id="val-armed">DISARMED</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">İrtifa (Rel)</span>
+              <span class="metric-value" id="val-alt">0.0 m</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Yer Hızı</span>
+              <span class="metric-value" id="val-speed">0.0 m/s</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Yön (Heading)</span>
+              <span class="metric-value" id="val-heading">0°</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Pil</span>
+              <span class="metric-value" id="val-battery">0% (0.0V)</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">GPS Uydu</span>
+              <span class="metric-value" id="val-gps">0</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Konum</span>
+              <span class="metric-value mono" id="val-coords">0.00000, 0.00000</span>
+            </div>
           </div>
-          <div class="metric">
-            <span class="metric-label">Durum / Son Neden</span>
-            <span class="metric-value" id="val-guidance-reason">Beklemede</span>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="card">
-        <div class="mission-header">
-          <h2 class="panel-title">Otonom Rota (Waypoint)</h2>
-          <span class="mission-status" id="val-mission">0 / 0</span>
-        </div>
-        <p class="hint-text">Haritaya tıklayarak hedef noktaları (1, 2, 3...) ekleyin.</p>
-        <label class="checkbox-row">
-          <input id="chk-rtl-complete" type="checkbox" />
-          <span>Görev bitince otomatik eve dön (RTL)</span>
-        </label>
-        <div class="mission-grid">
-          <button id="btn-mission-upload" class="btn btn-primary" type="button">Rotayı Yükle</button>
-          <button id="btn-mission-start" class="btn btn-success" type="button">Görevi Başlat</button>
-          <button id="btn-mission-undo" class="btn btn-secondary" type="button">Son Noktayı Geri Al</button>
-          <button id="btn-mission-clear" class="btn btn-secondary" type="button">Rotayı Temizle</button>
-        </div>
-      </section>
+        <section class="card">
+          <div class="mode-row">
+            <label class="field-label" for="mode-select">Uçuş Modu</label>
+            <div class="speed-controls">
+              <select id="mode-select" aria-label="Uçuş Modu Seç">
+                <option value="STABILIZE">STABILIZE</option>
+                <option value="ALT_HOLD">ALT_HOLD</option>
+                <option value="LOITER">LOITER</option>
+                <option value="GUIDED" selected>GUIDED</option>
+                <option value="LAND">LAND</option>
+                <option value="RTL">RTL</option>
+              </select>
+              <button id="btn-set-mode" class="btn btn-small btn-primary" type="button" disabled>Mod Değiştir</button>
+            </div>
+          </div>
+          <div class="altitude-row">
+            <label class="field-label" for="altitude-input">Hedef İrtifa (m)</label>
+            <input id="altitude-input" type="number" min="1" max="120" step="1" value="10" />
+          </div>
+          <div class="speed-row">
+            <label class="field-label" for="speed-input">Hedef Hız (m/s)</label>
+            <div class="speed-controls">
+              <input id="speed-input" type="number" min="1" max="25" step="0.5" value="6" />
+              <button id="btn-set-speed" class="btn btn-small btn-primary" data-action="set_speed" type="button">Hızı Ayarla</button>
+            </div>
+          </div>
+          <div class="command-grid">
+            <button class="btn btn-warn" data-action="arm" type="button">ARM</button>
+            <button class="btn btn-secondary" data-action="disarm" type="button">DISARM</button>
+            <button class="btn btn-success" data-action="takeoff" type="button">TAKEOFF</button>
+            <button class="btn btn-primary" data-action="land" type="button">LAND</button>
+            <button class="btn btn-danger btn-wide" data-action="rtl" type="button">RTL (EVE DÖN)</button>
+          </div>
+        </section>
+      </div>
+
+      <div id="tab-mission" class="tab-pane">
+        <section class="card">
+          <div class="mission-header">
+            <h2 class="panel-title">Otonom Rota (Waypoint)</h2>
+            <span class="mission-status" id="val-mission">0 / 0</span>
+          </div>
+          <p class="hint-text">Haritaya tıklayarak hedef noktaları (1, 2, 3...) ekleyin.</p>
+          <label class="checkbox-row">
+            <input id="chk-rtl-complete" type="checkbox" />
+            <span>Görev bitince otomatik eve dön (RTL)</span>
+          </label>
+          <div class="mission-grid">
+            <button id="btn-mission-upload" class="btn btn-primary" type="button">Rotayı Yükle</button>
+            <button id="btn-mission-start" class="btn btn-success" type="button">Görevi Başlat</button>
+            <button id="btn-mission-undo" class="btn btn-secondary" type="button">Son Noktayı Geri Al</button>
+            <button id="btn-mission-clear" class="btn btn-secondary" type="button">Rotayı Temizle</button>
+          </div>
+        </section>
+      </div>
+
+      <div id="tab-guidance" class="tab-pane">
+        <section class="card guidance-card">
+          <div class="vision-header">
+            <h2 class="panel-title">Otonom Hedef Takibi</h2>
+            <span id="guidance-badge" class="badge badge-offline">KAPALI</span>
+          </div>
+          <div class="guidance-controls">
+            <select id="guidance-mount" aria-label="Kamera Yerleşimi">
+              <option value="forward" selected>Öne Bakan (Takip)</option>
+              <option value="downward">Aşağı Bakan (Ortalama)</option>
+            </select>
+            <button id="btn-guidance-start" class="btn btn-success btn-small" type="button">Takibi Başlat</button>
+            <button id="btn-guidance-stop" class="btn btn-danger btn-small" type="button" disabled>Takibi Kes (Acil Dur)</button>
+          </div>
+          <div class="guidance-metrics">
+            <div class="metric">
+              <span class="metric-label">Gövde Hızı / Yaw</span>
+              <span class="metric-value mono" id="val-guidance-vel">0.00 / 0.00 / 0.00 | 0.0°/s</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Durum / Son Neden</span>
+              <span class="metric-value" id="val-guidance-reason">Beklemede</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="tab-replay" class="tab-pane">
+        <section class="card replay-card">
+          <div class="vision-header">
+            <h2 class="panel-title">Uçuş Kaydı Tekrarı (CSV)</h2>
+            <button id="btn-replay-refresh" class="btn btn-small" type="button">Yenile</button>
+          </div>
+          <div class="replay-row">
+            <select id="replay-select" aria-label="Kayıt Seç">
+              <option value="">Kayıt seçin...</option>
+            </select>
+            <button id="btn-replay-load" class="btn btn-small btn-primary" type="button">Yükle</button>
+          </div>
+          <input id="replay-slider" type="range" min="0" max="0" value="0" disabled />
+          <div class="replay-actions">
+            <button id="btn-replay-play" class="btn btn-small btn-success" type="button" disabled>Oynat</button>
+            <button id="btn-replay-stop" class="btn btn-small btn-secondary" type="button" disabled>Kapat</button>
+            <span class="mono replay-info" id="val-replay-info">0 / 0 · 0.0 m</span>
+          </div>
+          <p class="hint-text">Güvenlik: Canlı drone bağlıyken kayıt tekrarı devre dışıdır.</p>
+        </section>
+      </div>
 
       <section class="card log-card">
         <h2 class="panel-title">Olay Günlüğü</h2>

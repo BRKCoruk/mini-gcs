@@ -4,14 +4,28 @@ const backendSelect = document.getElementById("backend-select");
 const endpointInput = document.getElementById("endpoint-input");
 const btnConnect = document.getElementById("btn-connect");
 const btnDisconnect = document.getElementById("btn-disconnect");
+const btnSwapView = document.getElementById("btn-swap-view");
 const btnCenter = document.getElementById("btn-center");
 const btnClearTrack = document.getElementById("btn-clear-track");
+const stageTitle = document.getElementById("stage-title");
+const paneMap = document.getElementById("pane-map");
+const paneVision = document.getElementById("pane-vision");
+
 const connBadge = document.getElementById("conn-badge");
 const brandDot = document.getElementById("brand-dot");
 const altitudeInput = document.getElementById("altitude-input");
 const speedInput = document.getElementById("speed-input");
+const modeSelect = document.getElementById("mode-select");
+const btnSetMode = document.getElementById("btn-set-mode");
 const eventLog = document.getElementById("event-log");
 const commandButtons = document.querySelectorAll("[data-action]");
+
+const pfConn = document.getElementById("pf-conn");
+const pfGps = document.getElementById("pf-gps");
+const pfBat = document.getElementById("pf-bat");
+const pfMode = document.getElementById("pf-mode");
+const pfCam = document.getElementById("pf-cam");
+const pfSummary = document.getElementById("pf-summary");
 
 const btnMissionUpload = document.getElementById("btn-mission-upload");
 const btnMissionStart = document.getElementById("btn-mission-start");
@@ -19,6 +33,8 @@ const btnMissionUndo = document.getElementById("btn-mission-undo");
 const btnMissionClear = document.getElementById("btn-mission-clear");
 const chkRtlComplete = document.getElementById("chk-rtl-complete");
 const alertBanner = document.getElementById("alert-banner");
+const replayBanner = document.getElementById("replay-banner");
+const btnReplayBannerExit = document.getElementById("btn-replay-banner-exit");
 const elMissionStatus = document.getElementById("val-mission");
 
 const elMode = document.getElementById("val-mode");
@@ -29,6 +45,13 @@ const elHeading = document.getElementById("val-heading");
 const elBattery = document.getElementById("val-battery");
 const elGps = document.getElementById("val-gps");
 const elCoords = document.getElementById("val-coords");
+
+const pfdHorizonGroup = document.getElementById("pfd-horizon-group");
+const pfdHdgText = document.getElementById("pfd-hdg-text");
+const pfdSpd = document.getElementById("pfd-spd");
+const pfdAlt = document.getElementById("pfd-alt");
+const pfdVs = document.getElementById("pfd-vs");
+const pfdAttText = document.getElementById("pfd-att-text");
 
 const visionSourceInput = document.getElementById("vision-source");
 const visionColorSelect = document.getElementById("vision-color");
@@ -48,9 +71,21 @@ const guidanceBadge = document.getElementById("guidance-badge");
 const elGuidanceVel = document.getElementById("val-guidance-vel");
 const elGuidanceReason = document.getElementById("val-guidance-reason");
 
+const tabButtons = document.querySelectorAll(".tab-btn[data-tab]");
+const tabPanes = document.querySelectorAll(".tab-pane");
+
+const btnReplayRefresh = document.getElementById("btn-replay-refresh");
+const replaySelect = document.getElementById("replay-select");
+const btnReplayLoad = document.getElementById("btn-replay-load");
+const btnReplayPlay = document.getElementById("btn-replay-play");
+const btnReplayStop = document.getElementById("btn-replay-stop");
+const replaySlider = document.getElementById("replay-slider");
+const elReplayInfo = document.getElementById("val-replay-info");
+
 let map = null;
 let droneMarker = null;
 let flightTrack = null;
+let replayTrack = null;
 let missionLine = null;
 let missionMarkers = [];
 let plannedWaypoints = [];
@@ -64,6 +99,13 @@ let hasGuidanceSnapshot = false;
 let wasConnected = false;
 let manualDisconnect = false;
 let ws = null;
+let isVisionPrimary = false;
+
+let isReplayMode = false;
+let replaySamples = [];
+let replayIndex = 0;
+let replayPlaying = false;
+let replayTimer = null;
 
 function appendLog(message, level = "info") {
   const item = document.createElement("li");
@@ -126,58 +168,69 @@ function renderPlannedMission() {
 }
 
 function initMap() {
-  if (typeof window.L === "undefined") {
-    appendLog("Leaflet harita kütüphanesi yüklenemedi (çevrimdışı).", "err");
-    return;
-  }
+  map = L.map("map", { zoomControl: true }).setView(DEFAULT_COORDS, 16);
 
-  map = L.map("map").setView(DEFAULT_COORDS, 16);
   L.tileLayer("/api/tiles/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap (Yerel Önbellek)",
+    attribution: '&copy; OpenStreetMap (Yerel Önbellek)',
   }).addTo(map);
 
-  droneMarker = L.marker(DEFAULT_COORDS, { icon: buildDroneIcon(0) }).addTo(map);
-  flightTrack = L.polyline([], { color: "#38bdf8", weight: 3, opacity: 0.85 }).addTo(map);
-  missionLine = L.polyline([], {
-    color: "#f59e0b",
-    weight: 2.5,
-    dashArray: "6, 8",
+  flightTrack = L.polyline([], {
+    color: "#38bdf8",
+    weight: 3,
+    opacity: 0.85,
+  }).addTo(map);
+
+  replayTrack = L.polyline([], {
+    color: "#a855f7",
+    weight: 3,
+    dashArray: "5 5",
     opacity: 0.9,
   }).addTo(map);
 
-  map.on("click", (event) => {
+  missionLine = L.polyline([], {
+    color: "#f59e0b",
+    weight: 3,
+    dashArray: "6 6",
+    opacity: 0.9,
+  }).addTo(map);
+
+  droneMarker = L.marker(DEFAULT_COORDS, {
+    icon: buildDroneIcon(0),
+  }).addTo(map);
+
+  map.on("click", (ev) => {
+    if (isReplayMode || isVisionPrimary) return;
     const alt = Number(altitudeInput.value) || 10;
-    const wp = {
-      lat: Number(event.latlng.lat.toFixed(6)),
-      lon: Number(event.latlng.lng.toFixed(6)),
+    plannedWaypoints.push({
+      lat: Number(ev.latlng.lat.toFixed(6)),
+      lon: Number(ev.latlng.lng.toFixed(6)),
       alt_m: alt,
-    };
-    plannedWaypoints.push(wp);
+    });
     renderPlannedMission();
     btnMissionUndo.disabled = false;
     btnMissionClear.disabled = false;
-    appendLog(`WP ${plannedWaypoints.length} eklendi (${wp.lat}, ${wp.lon}, ${wp.alt_m} m).`);
+    appendLog(`Rota noktası #${plannedWaypoints.length} eklendi (${alt} m).`);
   });
 }
 
-function updateMap(telemetry) {
-  if (!map || !droneMarker || !flightTrack) return;
-  if (!telemetry.connected) return;
-  if (telemetry.lat === 0 && telemetry.lon === 0) return;
+function updateMapPosition(t, recordTrack = true) {
+  if (!map || !droneMarker || !t.lat || !t.lon) return;
 
-  const coords = [telemetry.lat, telemetry.lon];
+  const coords = [t.lat, t.lon];
   lastDroneCoords = coords;
   droneMarker.setLatLng(coords);
-  droneMarker.setIcon(buildDroneIcon(telemetry.heading_deg || 0));
+  droneMarker.setIcon(buildDroneIcon(t.heading_deg || 0));
 
-  const lastPoint = trackPoints[trackPoints.length - 1];
-  if (!lastPoint || lastPoint[0] !== coords[0] || lastPoint[1] !== coords[1]) {
-    trackPoints.push(coords);
-    if (trackPoints.length > 500) {
-      trackPoints.shift();
+  if (recordTrack && flightTrack) {
+    const lastPoint = trackPoints[trackPoints.length - 1];
+    if (!lastPoint || lastPoint[0] !== coords[0] || lastPoint[1] !== coords[1]) {
+      trackPoints.push(coords);
+      if (trackPoints.length > 500) {
+        trackPoints.shift();
+      }
+      flightTrack.setLatLngs(trackPoints);
     }
-    flightTrack.setLatLngs(trackPoints);
   }
 
   if (!hasCenteredOnDrone) {
@@ -186,9 +239,89 @@ function updateMap(telemetry) {
   }
 }
 
+function updatePfd(t) {
+  const safeNum = (val) => (Number.isFinite(Number(val)) ? Number(val) : 0);
+  const roll = safeNum(t.roll_deg);
+  const pitch = safeNum(t.pitch_deg);
+  const clampedPitch = Math.max(-35, Math.min(35, pitch));
+  const pitchPx = clampedPitch * 1.8;
+  const hdg = ((Math.round(safeNum(t.heading_deg)) % 360) + 360) % 360;
+  const spd = safeNum(t.groundspeed_mps);
+  const alt = safeNum(t.alt_rel_m);
+  const vs = safeNum(t.climb_rate_mps);
+
+  if (pfdHorizonGroup) {
+    pfdHorizonGroup.setAttribute(
+      "transform",
+      `translate(160, 73) rotate(${-roll.toFixed(1)}) translate(0, ${pitchPx.toFixed(1)}) translate(-160, -73)`
+    );
+  }
+  pfdHdgText.textContent = `HDG ${String(hdg).padStart(3, "0")}°`;
+  pfdSpd.textContent = spd.toFixed(1);
+  pfdAlt.textContent = alt.toFixed(1);
+  pfdVs.textContent = `${vs >= 0 ? "+" : ""}${vs.toFixed(1)}m/s`;
+  pfdAttText.textContent = `ROLL ${roll >= 0 ? "+" : ""}${roll.toFixed(1)}° · PITCH ${pitch >= 0 ? "+" : ""}${pitch.toFixed(1)}°`;
+}
+
+function updateTelemetryMetrics(t, isConnected) {
+  elMode.textContent = t.mode || "DISCONNECTED";
+  elArmed.textContent = t.armed ? "ARMED" : "DISARMED";
+  elAlt.textContent = `${Number(t.alt_rel_m || 0).toFixed(1)} m`;
+  elSpeed.textContent = `${Number(t.groundspeed_mps || 0).toFixed(1)} m/s`;
+  elHeading.textContent = `${Number(t.heading_deg || 0).toFixed(0)}°`;
+
+  const batteryPct = Number(t.battery_pct || 0);
+  elBattery.textContent = `${batteryPct.toFixed(0)}% (${Number(t.voltage_v || 0).toFixed(1)}V)`;
+  const isLowBattery = isConnected && batteryPct > 0 && batteryPct <= 20;
+  elBattery.parentElement.classList.toggle("metric-danger", isLowBattery);
+
+  elGps.textContent = String(t.gps_satellites ?? 0);
+  elCoords.textContent = `${Number(t.lat || 0).toFixed(5)}, ${Number(t.lon || 0).toFixed(5)}`;
+  elMissionStatus.textContent = `${t.mission_current ?? 0} / ${t.mission_total ?? 0}`;
+}
+
+function updatePreflight(t, v) {
+  const connected = Boolean(t.connected);
+  const sats = Number(t.gps_satellites || 0);
+  const bat = Number(t.battery_pct || 0);
+  const mode = t.mode || "DISCONNECTED";
+  const camActive = Boolean(v.active);
+
+  const connOk = connected;
+  const gpsOk = connected && sats >= 6;
+  const batOk = connected && (bat === 0 || bat > 20);
+  const modeOk = connected && mode !== "DISCONNECTED" && mode !== "UNKNOWN";
+
+  pfConn.textContent = connOk ? "Bağlantı: Açık" : "Bağlantı: Kapalı";
+  pfConn.className = `pf-pill ${connOk ? "pf-ok" : "pf-fail"}`;
+
+  pfGps.textContent = `GPS: ${sats} uydu`;
+  pfGps.className = `pf-pill ${gpsOk ? "pf-ok" : (connected ? "pf-warn" : "pf-fail")}`;
+
+  pfBat.textContent = `Pil: %${bat.toFixed(0)}`;
+  pfBat.className = `pf-pill ${batOk ? "pf-ok" : (connected ? "pf-fail" : "pf-fail")}`;
+
+  pfMode.textContent = `Mod: ${mode}`;
+  pfMode.className = `pf-pill ${modeOk ? "pf-ok" : "pf-fail"}`;
+
+  pfCam.textContent = camActive ? (v.target_locked ? "Kamera: Kilitli" : "Kamera: Açık") : "Kamera: Kapalı";
+  pfCam.className = `pf-pill ${camActive ? "pf-ok" : "pf-warn"}`;
+
+  const flightReady = connOk && gpsOk && batOk && modeOk;
+  pfSummary.textContent = flightReady ? "UÇUŞA HAZIR" : "EKSİK VAR";
+  pfSummary.className = `pf-summary ${flightReady ? "pf-ok" : "pf-fail"}`;
+}
+
 function updateUI(payload) {
   const t = payload.telemetry || {};
+  const v = payload.vision || {};
+  const g = payload.guidance || {};
   const isConnected = Boolean(t.connected);
+
+  if (isConnected && isReplayMode) {
+    stopReplayMode({ silent: true });
+    appendLog("Canlı drone bağlandığı için kayıt tekrarı otomatik kapatıldı.", "ok");
+  }
 
   connBadge.textContent = isConnected ? "BAĞLI" : "BAĞLI DEĞİL";
   connBadge.className = `badge ${isConnected ? "badge-online" : "badge-offline"}`;
@@ -196,6 +329,7 @@ function updateUI(payload) {
 
   btnConnect.disabled = isConnected;
   btnDisconnect.disabled = !isConnected;
+  btnSetMode.disabled = !isConnected;
   commandButtons.forEach((btn) => {
     btn.disabled = !isConnected;
   });
@@ -203,6 +337,11 @@ function updateUI(payload) {
   btnMissionStart.disabled = !isConnected;
   btnMissionUndo.disabled = plannedWaypoints.length === 0;
   btnMissionClear.disabled = !isConnected && plannedWaypoints.length === 0;
+
+  btnReplayLoad.disabled = isConnected;
+  if (isConnected) {
+    btnReplayPlay.disabled = true;
+  }
 
   if (isConnected) {
     wasConnected = true;
@@ -225,22 +364,18 @@ function updateUI(payload) {
     btnMissionClear.disabled = false;
   }
 
-  elMode.textContent = t.mode || "DISCONNECTED";
-  elArmed.textContent = t.armed ? "ARMED" : "DISARMED";
-  elAlt.textContent = `${Number(t.alt_rel_m || 0).toFixed(1)} m`;
-  elSpeed.textContent = `${Number(t.groundspeed_mps || 0).toFixed(1)} m/s`;
-  elHeading.textContent = `${Number(t.heading_deg || 0).toFixed(0)}°`;
+  updatePreflight(t, v);
+
+  if (!isReplayMode) {
+    updateTelemetryMetrics(t, isConnected);
+    updatePfd(t);
+    updateMapPosition(t, true);
+  }
+
   const batteryPct = Number(t.battery_pct || 0);
-  elBattery.textContent = `${batteryPct.toFixed(0)}% (${Number(t.voltage_v || 0).toFixed(1)}V)`;
   const isLowBattery = isConnected && batteryPct > 0 && batteryPct <= 20;
-  elBattery.parentElement.classList.toggle("metric-danger", isLowBattery);
-
-  elGps.textContent = String(t.gps_satellites ?? 0);
-  elCoords.textContent = `${Number(t.lat || 0).toFixed(5)}, ${Number(t.lon || 0).toFixed(5)}`;
-  elMissionStatus.textContent = `${t.mission_current ?? 0} / ${t.mission_total ?? 0}`;
-
   const alerts = [];
-  if (wasConnected && !manualDisconnect && !isConnected) {
+  if (!isReplayMode && wasConnected && !manualDisconnect && !isConnected) {
     alerts.push("UYARI: Drone bağlantısı koptu!");
   }
   if (isLowBattery) {
@@ -259,9 +394,54 @@ function updateUI(payload) {
     appendLog(`OTOPİLOT: ${t.status_text}`, "err");
   }
 
-  updateVisionUI(payload.vision || {});
-  updateGuidanceUI(payload.guidance || {});
-  updateMap(t);
+  updateVisionUI(v);
+  updateGuidanceUI(g);
+}
+
+function updateVisionUI(v) {
+  const isActive = Boolean(v.active);
+  btnVisionStart.disabled = isActive;
+  btnVisionStop.disabled = !isActive;
+
+  if (isActive) {
+    visionPlaceholder.classList.add("hidden");
+    visionStreamImg.classList.remove("hidden");
+    if (!visionStreamImg.getAttribute("src")) {
+      visionStreamImg.src = `/api/vision/stream?t=${Date.now()}`;
+    }
+
+    if (v.target_locked && v.primary_target) {
+      visionBadge.textContent = "KİLİTLİ";
+      visionBadge.className = "badge badge-online";
+      const dx = Number(v.primary_target.offset_x || 0);
+      const dy = Number(v.primary_target.offset_y || 0);
+      elVisionOffset.textContent = `${dx >= 0 ? "+" : ""}${dx.toFixed(2)}, ${dy >= 0 ? "+" : ""}${dy.toFixed(2)}`;
+    } else {
+      visionBadge.textContent = "TARANIYOR";
+      visionBadge.className = "badge badge-warn";
+      elVisionOffset.textContent = "Hedef yok";
+    }
+    elVisionFps.textContent = `${Number(v.fps || 0).toFixed(1)} FPS`;
+    elVisionLatency.textContent = `${Number(v.latency_ms || 0).toFixed(1)} ms`;
+  } else {
+    if (visionStreamImg.getAttribute("src")) {
+      visionStreamImg.removeAttribute("src");
+    }
+    visionStreamImg.classList.add("hidden");
+    visionPlaceholder.classList.remove("hidden");
+    visionBadge.textContent = "KAPALI";
+    visionBadge.className = "badge badge-offline";
+    elVisionOffset.textContent = "—";
+    elVisionFps.textContent = "0.0 FPS";
+    elVisionLatency.textContent = "0.0 ms";
+  }
+
+  if (v.error && v.error !== lastSeenVisionError) {
+    lastSeenVisionError = v.error;
+    appendLog(`VİZYON: ${v.error}`, "err");
+  } else if (!v.error) {
+    lastSeenVisionError = "";
+  }
 }
 
 function updateGuidanceUI(g) {
@@ -316,49 +496,80 @@ function updateGuidanceUI(g) {
   }
 }
 
-function updateVisionUI(v) {
-  const isActive = Boolean(v.active);
-  btnVisionStart.disabled = isActive;
-  btnVisionStop.disabled = !isActive;
+function renderReplayFrame(index) {
+  if (!isReplayMode || replaySamples.length === 0) return;
+  const clamped = Math.max(0, Math.min(replaySamples.length - 1, index));
+  replayIndex = clamped;
+  replaySlider.value = String(clamped);
 
-  if (isActive) {
-    visionPlaceholder.classList.add("hidden");
-    visionStreamImg.classList.remove("hidden");
-    if (!visionStreamImg.getAttribute("src")) {
-      visionStreamImg.src = `/api/vision/stream?t=${Date.now()}`;
-    }
+  const sample = replaySamples[clamped];
+  updateTelemetryMetrics(sample, true);
+  updatePfd(sample);
+  updateMapPosition(sample, false);
+  elReplayInfo.textContent = `${clamped + 1} / ${replaySamples.length} · ${Number(sample.alt_rel_m || 0).toFixed(1)} m`;
+}
 
-    if (v.target_locked && v.primary_target) {
-      visionBadge.textContent = "KİLİTLİ";
-      visionBadge.className = "badge badge-online";
-      const dx = Number(v.primary_target.offset_x || 0);
-      const dy = Number(v.primary_target.offset_y || 0);
-      elVisionOffset.textContent = `${dx >= 0 ? "+" : ""}${dx.toFixed(2)}, ${dy >= 0 ? "+" : ""}${dy.toFixed(2)}`;
-    } else {
-      visionBadge.textContent = "TARANIYOR";
-      visionBadge.className = "badge badge-warn";
-      elVisionOffset.textContent = "Hedef yok";
-    }
-    elVisionFps.textContent = `${Number(v.fps || 0).toFixed(1)} FPS`;
-    elVisionLatency.textContent = `${Number(v.latency_ms || 0).toFixed(1)} ms`;
-  } else {
-    if (visionStreamImg.getAttribute("src")) {
-      visionStreamImg.removeAttribute("src");
-    }
-    visionStreamImg.classList.add("hidden");
-    visionPlaceholder.classList.remove("hidden");
-    visionBadge.textContent = "KAPALI";
-    visionBadge.className = "badge badge-offline";
-    elVisionOffset.textContent = "—";
-    elVisionFps.textContent = "0.0 FPS";
-    elVisionLatency.textContent = "0.0 ms";
+function stopReplayMode({ silent = false } = {}) {
+  if (replayTimer !== null) {
+    clearInterval(replayTimer);
+    replayTimer = null;
   }
+  replayPlaying = false;
+  isReplayMode = false;
+  replaySamples = [];
+  replayIndex = 0;
 
-  if (v.error && v.error !== lastSeenVisionError) {
-    lastSeenVisionError = v.error;
-    appendLog(`VİZYON: ${v.error}`, "err");
-  } else if (!v.error) {
-    lastSeenVisionError = "";
+  replayBanner.classList.add("hidden");
+  replaySlider.min = "0";
+  replaySlider.max = "0";
+  replaySlider.value = "0";
+  replaySlider.disabled = true;
+  btnReplayPlay.textContent = "Oynat";
+  btnReplayPlay.disabled = true;
+  btnReplayStop.disabled = true;
+  elReplayInfo.textContent = "0 / 0 · 0.0 m";
+  if (replayTrack) {
+    replayTrack.setLatLngs([]);
+  }
+  updateTelemetryMetrics({}, false);
+  updatePfd({});
+  if (droneMarker && (!lastDroneCoords || !connBadge.classList.contains("badge-online"))) {
+    lastDroneCoords = null;
+    droneMarker.setLatLng(DEFAULT_COORDS);
+    droneMarker.setIcon(buildDroneIcon(0));
+  }
+  if (!silent) {
+    appendLog("Kayıt tekrarı kapatıldı.");
+  }
+  refreshState();
+}
+
+async function refreshLogList() {
+  try {
+    const resp = await fetch("/api/logs");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const logs = Array.isArray(data.logs) ? data.logs : [];
+    const prev = replaySelect.value;
+    replaySelect.innerHTML = "";
+    if (logs.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Henüz uçuş kaydı yok";
+      replaySelect.appendChild(opt);
+      return;
+    }
+    logs.forEach((entry) => {
+      const opt = document.createElement("option");
+      opt.value = entry.name;
+      opt.textContent = `${entry.name} (${Math.max(1, Math.round(entry.size_bytes / 1024))} KB)`;
+      replaySelect.appendChild(opt);
+    });
+    if (prev && logs.some((item) => item.name === prev)) {
+      replaySelect.value = prev;
+    }
+  } catch (err) {
+    appendLog(`Kayıt listesi alınamadı: ${err}`, "err");
   }
 }
 
@@ -414,38 +625,67 @@ function connectWebSocket() {
     try {
       const payload = JSON.parse(event.data);
       updateUI(payload);
-    } catch (err) {
-      appendLog(`Telemetri verisi okunamadı: ${err}`, "err");
+    } catch {
+      // Ignore malformed frames
     }
   };
 
   ws.onclose = () => {
-    setTimeout(connectWebSocket, 2000);
+    setTimeout(connectWebSocket, 1500);
   };
 }
 
+tabButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const targetTab = btn.dataset.tab;
+    tabButtons.forEach((b) => b.classList.toggle("active", b === btn));
+    tabPanes.forEach((p) => p.classList.toggle("active", p.id === `tab-${targetTab}`));
+    if (targetTab === "replay") {
+      refreshLogList();
+    }
+  });
+});
+
+btnSwapView.addEventListener("click", () => {
+  isVisionPrimary = !isVisionPrimary;
+  paneMap.classList.toggle("pane-primary", !isVisionPrimary);
+  paneMap.classList.toggle("pane-pip", isVisionPrimary);
+  paneVision.classList.toggle("pane-primary", isVisionPrimary);
+  paneVision.classList.toggle("pane-pip", !isVisionPrimary);
+  stageTitle.textContent = isVisionPrimary ? "Kokpit Ana Sahne (Kamera)" : "Kokpit Ana Sahne (Harita)";
+  setTimeout(() => {
+    if (map) {
+      map.invalidateSize();
+    }
+  }, 80);
+});
+
 backendSelect.addEventListener("change", () => {
-  endpointInput.value =
-    backendSelect.value === "mavlink" ? "udp:127.0.0.1:14550" : "mock://local";
+  if (backendSelect.value === "mock") {
+    endpointInput.value = "mock://local";
+  } else {
+    endpointInput.value = "udp:127.0.0.1:14550";
+  }
 });
 
 btnConnect.addEventListener("click", async () => {
+  if (isReplayMode) {
+    stopReplayMode({ silent: true });
+  }
   const backend = backendSelect.value;
-  const endpoint = endpointInput.value.trim() || "mock://local";
-  hasCenteredOnDrone = false;
-  lastSeenStatusText = "";
-  manualDisconnect = false;
+  const endpoint = endpointInput.value.trim();
 
   try {
     const { status, data } = await postJSON("/api/connect", { backend, endpoint });
+    const msg = extractResponseMessage(data, status, "Bağlantı yanıtı alınamadı.");
     if (data && data.ok) {
-      wasConnected = true;
+      hasCenteredOnDrone = false;
       trackPoints = [];
       if (flightTrack) {
         flightTrack.setLatLngs([]);
       }
+      refreshLogList();
     }
-    const msg = extractResponseMessage(data, status, "Bağlantı denendi.");
     appendLog(msg, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
@@ -455,14 +695,29 @@ btnConnect.addEventListener("click", async () => {
 
 btnDisconnect.addEventListener("click", async () => {
   manualDisconnect = true;
-  wasConnected = false;
   try {
     const { status, data } = await postJSON("/api/disconnect");
     const msg = extractResponseMessage(data, status, "Bağlantı kesildi.");
     appendLog(msg, data && data.ok ? "ok" : "err");
     await refreshState();
+    refreshLogList();
   } catch (err) {
     appendLog(`Bağlantı kesme hatası: ${err}`, "err");
+  }
+});
+
+btnSetMode.addEventListener("click", async () => {
+  const mode = modeSelect.value || "GUIDED";
+  try {
+    const { status, data } = await postJSON("/api/command", {
+      action: "set_mode",
+      mode,
+    });
+    const msg = extractResponseMessage(data, status, "Mod değiştirilemedi.");
+    appendLog(`MOD (${mode}): ${msg}`, data && data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Mod değiştirme hatası: ${err}`, "err");
   }
 });
 
@@ -620,6 +875,110 @@ btnGuidanceStop.addEventListener("click", async () => {
   }
 });
 
+btnReplayRefresh.addEventListener("click", () => {
+  refreshLogList();
+});
+
+btnReplayLoad.addEventListener("click", async () => {
+  const filename = replaySelect.value;
+  if (!filename) {
+    appendLog("Önce yüklenecek bir uçuş kaydı seçin.", "err");
+    return;
+  }
+  try {
+    const resp = await fetch(`/api/logs/${encodeURIComponent(filename)}`);
+    const data = await resp.json();
+    if (!resp.ok || !Array.isArray(data.samples) || data.samples.length === 0) {
+      appendLog(extractResponseMessage(data, resp.status, "Kayıt boş veya okunamadı."), "err");
+      return;
+    }
+    if (replayTimer !== null) {
+      clearInterval(replayTimer);
+      replayTimer = null;
+    }
+    replayPlaying = false;
+    isReplayMode = true;
+    replaySamples = data.samples;
+    replayIndex = 0;
+
+    replayBanner.classList.remove("hidden");
+    replaySlider.min = "0";
+    replaySlider.max = String(replaySamples.length - 1);
+    replaySlider.disabled = false;
+    btnReplayPlay.disabled = false;
+    btnReplayPlay.textContent = "Oynat";
+    btnReplayStop.disabled = false;
+
+    const coords = replaySamples
+      .filter((s) => s.lat && s.lon)
+      .map((s) => [s.lat, s.lon]);
+    if (replayTrack) {
+      replayTrack.setLatLngs(coords);
+    }
+    hasCenteredOnDrone = false;
+    renderReplayFrame(0);
+    appendLog(`Kayıt yüklendi: ${filename} (${replaySamples.length} kare).`, "ok");
+  } catch (err) {
+    appendLog(`Kayıt yükleme hatası: ${err}`, "err");
+  }
+});
+
+btnReplayPlay.addEventListener("click", () => {
+  if (!isReplayMode || replaySamples.length === 0) return;
+  if (replayPlaying) {
+    clearInterval(replayTimer);
+    replayTimer = null;
+    replayPlaying = false;
+    btnReplayPlay.textContent = "Oynat";
+    return;
+  }
+  if (replayIndex >= replaySamples.length - 1) {
+    replayIndex = 0;
+  }
+  replayPlaying = true;
+  btnReplayPlay.textContent = "Duraklat";
+  replayTimer = setInterval(() => {
+    if (!isReplayMode) {
+      clearInterval(replayTimer);
+      replayTimer = null;
+      return;
+    }
+    if (replayIndex + 1 >= replaySamples.length) {
+      clearInterval(replayTimer);
+      replayTimer = null;
+      replayPlaying = false;
+      btnReplayPlay.textContent = "Oynat";
+      return;
+    }
+    renderReplayFrame(replayIndex + 1);
+  }, 150);
+});
+
+replaySlider.addEventListener("input", () => {
+  if (!isReplayMode) return;
+  renderReplayFrame(Number(replaySlider.value) || 0);
+});
+
+btnReplayStop.addEventListener("click", () => {
+  stopReplayMode();
+});
+
+btnReplayBannerExit.addEventListener("click", () => {
+  stopReplayMode();
+});
+
 initMap();
 refreshState();
+refreshLogList();
 connectWebSocket();
+
+if (typeof ResizeObserver === "function") {
+  const stageEl = document.querySelector(".stage-viewports");
+  if (stageEl) {
+    new ResizeObserver(() => {
+      if (map) {
+        map.invalidateSize();
+      }
+    }).observe(stageEl);
+  }
+}

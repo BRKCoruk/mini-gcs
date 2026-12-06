@@ -12,13 +12,21 @@ from typing import Any
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
 
-from mini_gcs.core.adapter import DroneAdapter
+from mini_gcs.core.adapter import ALLOWED_FLIGHT_MODES, DroneAdapter
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
 _MAX_TAKEOFF_ALT_M = 120.0
 _MIN_SPEED_MPS = 1.0
 _MAX_SPEED_MPS = 25.0
 _VEL_BODY_TYPE_MASK = 0x05C7
+_COPTER_MODE_IDS: dict[str, int] = {
+    "STABILIZE": 0,
+    "ALT_HOLD": 2,
+    "GUIDED": 4,
+    "LOITER": 5,
+    "RTL": 6,
+    "LAND": 9,
+}
 
 
 class MavlinkDroneAdapter(DroneAdapter):
@@ -214,6 +222,33 @@ class MavlinkDroneAdapter(DroneAdapter):
             mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
             params=(1, float(speed_mps), -1, 0, 0, 0, 0),
             success_msg=f"Target speed set to {speed_mps:.1f} m/s.",
+        )
+
+    def set_mode(self, mode: str) -> CommandResult:
+        """Switch ArduCopter flight mode via MAV_CMD_DO_SET_MODE and wait for COMMAND_ACK."""
+        normalized = mode.strip().upper()
+        if normalized not in ALLOWED_FLIGHT_MODES or normalized not in _COPTER_MODE_IDS:
+            allowed = ", ".join(ALLOWED_FLIGHT_MODES)
+            return CommandResult(
+                False,
+                "set_mode",
+                f"Unsupported mode '{mode}'. Allowed modes: {allowed}.",
+            )
+
+        mode_id = _COPTER_MODE_IDS[normalized]
+        return self._send_command_and_wait(
+            "set_mode",
+            mavutil.mavlink.MAV_CMD_DO_SET_MODE,
+            params=(
+                float(mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED),
+                float(mode_id),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ),
+            success_msg=f"Flight mode switched to {normalized}.",
         )
 
     def send_velocity_body(
@@ -476,9 +511,23 @@ class MavlinkDroneAdapter(DroneAdapter):
                 self._state.alt_rel_m = round(msg.relative_alt / 1000.0, 3)
                 if getattr(msg, "hdg", 65535) != 65535:
                     self._state.heading_deg = round(msg.hdg / 100.0, 1)
+            elif msg_type == "ATTITUDE":
+                roll_rad = float(msg.roll)
+                pitch_rad = float(msg.pitch)
+                if math.isfinite(roll_rad):
+                    self._state.roll_deg = round(math.degrees(roll_rad), 1)
+                if math.isfinite(pitch_rad):
+                    self._state.pitch_deg = round(math.degrees(pitch_rad), 1)
             elif msg_type == "VFR_HUD":
-                self._state.groundspeed_mps = round(float(msg.groundspeed), 2)
-                self._state.heading_deg = round(float(msg.heading), 1)
+                gs = float(msg.groundspeed)
+                hdg = float(msg.heading)
+                climb = float(getattr(msg, "climb", 0.0))
+                if math.isfinite(gs):
+                    self._state.groundspeed_mps = round(gs, 2)
+                if math.isfinite(hdg):
+                    self._state.heading_deg = round(hdg, 1)
+                if math.isfinite(climb):
+                    self._state.climb_rate_mps = round(climb, 2)
             elif msg_type == "SYS_STATUS":
                 if msg.voltage_battery != 65535:
                     self._state.voltage_v = round(msg.voltage_battery / 1000.0, 2)

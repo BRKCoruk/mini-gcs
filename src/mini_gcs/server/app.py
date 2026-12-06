@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import http.client
+import math
 import os
+import re
 import tempfile
 import threading
 import urllib.request
@@ -17,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from mini_gcs.core import (
+    ALLOWED_FLIGHT_MODES,
     CommandResult,
     DroneAdapter,
     FlightLogger,
@@ -35,9 +39,33 @@ class ConnectRequest(BaseModel):
 
 
 class CommandRequest(BaseModel):
-    action: Literal["arm", "disarm", "takeoff", "land", "rtl", "set_speed"]
+    action: Literal["arm", "disarm", "takeoff", "land", "rtl", "set_speed", "set_mode"]
     altitude_m: float = 10.0
     speed_mps: float = 6.0
+    mode: str = "GUIDED"
+
+
+_FLIGHT_LOG_NAME_RE = re.compile(r"^(?:mock|mavlink|flight)_[A-Za-z0-9._-]+\.csv$")
+
+
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(raw: Any, default: int = 0) -> int:
+    try:
+        val = float(raw)
+        return int(val) if math.isfinite(val) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_bool(raw: Any) -> bool:
+    return str(raw).strip().lower() in {"1", "true", "yes"}
 
 
 class WaypointPayload(BaseModel):
@@ -151,6 +179,7 @@ class GCSManager:
         action: str,
         altitude_m: float = 10.0,
         speed_mps: float = 6.0,
+        mode: str = "GUIDED",
     ) -> CommandResult:
         """Forward a flight command to the currently connected adapter."""
         with self._lock:
@@ -171,6 +200,8 @@ class GCSManager:
             return adapter.takeoff(altitude_m)
         if action == "set_speed":
             return adapter.set_speed(speed_mps)
+        if action == "set_mode":
+            return adapter.set_mode(mode)
         return CommandResult(False, action, f"Unknown command: {action}")
 
     def upload_mission(
@@ -273,15 +304,16 @@ def create_app(
     allow_remote_tiles: bool = True,
 ) -> FastAPI:
     """Build and configure the FastAPI application for Mini GCS."""
+    resolved_logs_dir = Path(logs_dir)
     resolved_web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
     resolved_tile_cache = Path(tile_cache_dir)
-    manager = GCSManager(logs_dir=logs_dir, log_interval_s=log_interval_s)
-    vision = VisionPipeline(logs_dir=logs_dir)
+    manager = GCSManager(logs_dir=resolved_logs_dir, log_interval_s=log_interval_s)
+    vision = VisionPipeline(logs_dir=resolved_logs_dir)
     guidance = GuidanceEngine(
         telemetry_provider=manager.get_telemetry,
         vision_provider=vision.get_state,
         velocity_sender=manager.send_velocity_body,
-        logs_dir=logs_dir,
+        logs_dir=resolved_logs_dir,
     )
 
     @asynccontextmanager
@@ -293,7 +325,7 @@ def create_app(
             vision.stop()
             manager.disconnect()
 
-    application = FastAPI(title="Mini GCS", version="0.4.0", lifespan=lifespan)
+    application = FastAPI(title="Mini GCS", version="0.5.0", lifespan=lifespan)
     application.state.gcs_manager = manager
     application.state.vision_pipeline = vision
     application.state.guidance_engine = guidance
@@ -340,13 +372,19 @@ def create_app(
 
     @application.post("/api/command", response_model=None)
     def command(req: CommandRequest) -> dict[str, Any] | JSONResponse:
-        if req.action in {"disarm", "land", "rtl"}:
-            guidance.stop(reason=f"Kullanıcı {req.action.upper()} komutu verdi")
+        if manager.get_telemetry().connected:
+            if req.action in {"disarm", "land", "rtl"}:
+                guidance.stop(reason=f"Kullanıcı {req.action.upper()} komutu verdi")
+            elif req.action == "set_mode":
+                normalized_mode = req.mode.strip().upper()
+                if normalized_mode in ALLOWED_FLIGHT_MODES and normalized_mode != "GUIDED":
+                    guidance.stop(reason=f"Kullanıcı {normalized_mode} moduna geçti")
         return _command_response(
             manager.execute_command(
                 req.action,
                 altitude_m=req.altitude_m,
                 speed_mps=req.speed_mps,
+                mode=req.mode,
             )
         )
 
@@ -388,6 +426,99 @@ def create_app(
     @application.post("/api/guidance/stop")
     def stop_guidance() -> dict[str, Any]:
         return guidance.stop(reason="Kullanıcı durdurdu").to_dict()
+
+    @application.get("/api/logs")
+    def list_flight_logs() -> dict[str, Any]:
+        if not resolved_logs_dir.is_dir():
+            return {"logs": []}
+        logs_root = resolved_logs_dir.resolve()
+        entries: list[dict[str, Any]] = []
+        for path in resolved_logs_dir.iterdir():
+            if path.is_symlink() or not path.is_file() or not _FLIGHT_LOG_NAME_RE.fullmatch(path.name):
+                continue
+            try:
+                if path.resolve().parent != logs_root:
+                    continue
+                stat = path.stat()
+            except OSError:
+                continue
+            entries.append(
+                {
+                    "name": path.name,
+                    "size_bytes": stat.st_size,
+                    "modified_ts": stat.st_mtime,
+                }
+            )
+        entries.sort(key=lambda item: item["modified_ts"], reverse=True)
+        return {"logs": entries}
+
+    @application.get("/api/logs/{filename}", response_model=None)
+    def read_flight_log(filename: str) -> dict[str, Any] | JSONResponse:
+        if not _FLIGHT_LOG_NAME_RE.fullmatch(filename):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "message": "Geçersiz uçuş kayıt dosyası adı."},
+            )
+        logs_root = resolved_logs_dir.resolve()
+        raw_path = resolved_logs_dir / filename
+        target_path = raw_path.resolve()
+        if raw_path.is_symlink() or target_path.parent != logs_root:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "message": "Geçersiz kayıt yolu."},
+            )
+        if not target_path.is_file():
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "message": f"Kayıt dosyası bulunamadı: {filename}"},
+            )
+
+        all_samples: list[dict[str, Any]] = []
+        try:
+            with target_path.open("r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                for idx, row in enumerate(reader):
+                    if idx >= 50_000:
+                        break
+                    all_samples.append(
+                        {
+                            "timestamp_utc": str(row.get("timestamp_utc") or ""),
+                            "mode": str(row.get("mode") or "UNKNOWN"),
+                            "armed": _safe_bool(row.get("armed", False)),
+                            "lat": _safe_float(row.get("lat", 0.0)),
+                            "lon": _safe_float(row.get("lon", 0.0)),
+                            "alt_rel_m": _safe_float(row.get("alt_rel_m", 0.0)),
+                            "groundspeed_mps": _safe_float(row.get("groundspeed_mps", 0.0)),
+                            "heading_deg": _safe_float(row.get("heading_deg", 0.0)),
+                            "roll_deg": _safe_float(row.get("roll_deg", 0.0)),
+                            "pitch_deg": _safe_float(row.get("pitch_deg", 0.0)),
+                            "climb_rate_mps": _safe_float(row.get("climb_rate_mps", 0.0)),
+                            "battery_pct": _safe_float(row.get("battery_pct", 0.0)),
+                            "voltage_v": _safe_float(row.get("voltage_v", 0.0)),
+                            "gps_satellites": _safe_int(row.get("gps_satellites", 0)),
+                            "mission_current": _safe_int(row.get("mission_current", 0)),
+                            "mission_total": _safe_int(row.get("mission_total", 0)),
+                        }
+                    )
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "message": f"Kayıt dosyası bozuk veya okunamadı: {exc}"},
+            )
+
+        total_rows = len(all_samples)
+        if total_rows > 2000:
+            step = math.ceil(total_rows / 2000)
+            thinned = all_samples[::step]
+            if thinned[-1] is not all_samples[-1]:
+                if len(thinned) >= 2000:
+                    thinned[-1] = all_samples[-1]
+                else:
+                    thinned.append(all_samples[-1])
+        else:
+            thinned = all_samples
+
+        return {"name": filename, "total_rows": total_rows, "samples": thinned}
 
     @application.get("/api/vision/state")
     def get_vision_state() -> dict[str, Any]:

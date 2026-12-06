@@ -7,8 +7,8 @@ ASEC / TEKNOFEST İHA yazılım hazırlığı kapsamında geliştirilen; sade, m
 - `src/mini_gcs/core/`: İHA/simülasyon bağlantısı (`MockDroneAdapter` ve `MavlinkDroneAdapter`), ortak telemetri veri modelleri ve CSV uçuş kaydı (`FlightLogger`).
 - `src/mini_gcs/vision/`: Canlı kamera/video hattı (`VisionPipeline`), takılabilir hedef tespit arayüzü (`TargetDetector`, `ColorTargetDetector`), normalize eksen verileri ve kare bazlı CSV kaydı (`VisionLogger`).
 - `src/mini_gcs/guidance/`: 10 Hz otonom hedef takip motoru (`GuidanceEngine`), görsel güdüm kontrolcüsü (`VisualServoController`), hız/irtifa güvenlik kilitleri ve `logs/guidance_*.csv` kaydı (`GuidanceLogger`).
-- `src/mini_gcs/server/`: FastAPI tabanlı REST komut uçları, `/api/vision/*` MJPEG, `/api/guidance/*` uçları ve saniyede 5 Hz WebSocket telemetri yayını.
-- `src/mini_gcs/web/`: Kurulum gerektirmeyen tarayıcı arayüzü (Leaflet harita, 4 pervaneli drone simgesi, haritadan rota planlama, canlı kamera ve hedef kilitleme paneli, otonom hedef takibi kontrol kartı, telemetri kartları, olay günlüğü).
+- `src/mini_gcs/server/`: FastAPI tabanlı REST komut uçları (`set_mode` dahil), `/api/vision/*` MJPEG, `/api/guidance/*`, güvenli `/api/logs*` tekrar uçları ve saniyede 5 Hz WebSocket telemetri yayını.
+- `src/mini_gcs/web/`: Kurulum gerektirmeyen QGroundControl tarzı kokpit arayüzü (tam ekran Harita ↔ PiP Kamera geçişi, saf SVG Yapay Ufuk PFD, Uçuş Öncesi Kontrol şeridi, 4 sekmeli kontrol paneli ve CSV uçuş tekrarı).
 - `src/mini_gcs/tools/`: Yerel MAVLink v2 UDP test simülatörü (`mavlink_sim.py`) ve örnek hedef videosu üreticisi (`sample_video.py`).
 
 ## Kurulum
@@ -55,3 +55,6 @@ Ardından tarayıcıda `http://127.0.0.1:8000` adresini açın:
 - **Otonom Hedef Takibi (Faz 3):**
   1. Drone bağlı, `ARM` edilmiş, `GUIDED` modda (`>= 2.0 m` ve `<= 50.0 m` irtifada), pil `%20` üstünde ve kamera akışı aktif iken sağ paneldeki **Otonom Hedef Takibi** kartından kamera yerleşimini (`Öne Bakan` veya `Aşağı Bakan`) seçip **Takibi Başlat** butonuna basın.
   2. Güvenlik kilitleri: Uçuş modu `GUIDED` dışına çıkarsa (pilot müdahalesi), hedef `3.0 sn` kaybolursa, kamera karesi `2.0 sn` donarsa, pil `%20` altına düşerse veya **Takibi Kes (Acil Dur)** butonuna basılırsa sistem anında `(0, 0, 0, 0)` fren gönderip güvenli beklemeye geçer.
+- **Kokpit Arayüzü v2 ve Uçuş Tekrarı (Faz 4):**
+  - Sağ üstteki **Yapay Ufuk (PFD)** gerçek MAVLink `ATTITUDE` (`roll`, `pitch`) ve `VFR_HUD` (`climb`, `groundspeed`, `heading`) verilerini gösterir; **Harita ↔ Kamera Değiştir** butonuyla kamera ana sahneye alınıp harita köşeye küçültülebilir.
+  - **Kayıt** sekmesinden geçmiş uçuş CSV kayıtları (`logs/*.csv`) harita ve PFD üzerinde tekrar oynatılabilir (canlı drone bağlıyken güvenlik nedeniyle devre dışıdır).

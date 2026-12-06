@@ -51,6 +51,10 @@ class _StubFlightAdapter(DroneAdapter):
     def set_speed(self, speed_mps: float) -> CommandResult:
         return CommandResult(True, "set_speed", "ok")
 
+    def set_mode(self, mode: str) -> CommandResult:
+        self.telemetry.mode = mode.strip().upper()
+        return CommandResult(True, "set_mode", "ok")
+
     def upload_mission(self, waypoints: list[Waypoint], *, rtl_on_complete: bool = False) -> CommandResult:
         return CommandResult(True, "upload_mission", "ok")
 

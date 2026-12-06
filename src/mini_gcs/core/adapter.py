@@ -4,6 +4,15 @@ from abc import ABC, abstractmethod
 
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint
 
+ALLOWED_FLIGHT_MODES: tuple[str, ...] = (
+    "STABILIZE",
+    "ALT_HOLD",
+    "LOITER",
+    "GUIDED",
+    "LAND",
+    "RTL",
+)
+
 
 class DroneAdapter(ABC):
     """Abstract contract for drone backends (mock simulator or MAVLink)."""
@@ -43,6 +52,10 @@ class DroneAdapter(ABC):
     @abstractmethod
     def set_speed(self, speed_mps: float) -> CommandResult:
         """Set target groundspeed in meters per second."""
+
+    @abstractmethod
+    def set_mode(self, mode: str) -> CommandResult:
+        """Switch the drone flight mode (e.g. STABILIZE, LOITER, GUIDED, LAND, RTL)."""
 
     @abstractmethod
     def upload_mission(

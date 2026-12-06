@@ -111,9 +111,9 @@ function initMap() {
   }
 
   map = L.map("map").setView(DEFAULT_COORDS, 16);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  L.tileLayer("/api/tiles/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap",
+    attribution: "&copy; OpenStreetMap (Yerel Önbellek)",
   }).addTo(map);
 
   droneMarker = L.marker(DEFAULT_COORDS, { icon: buildDroneIcon(0) }).addTo(map);

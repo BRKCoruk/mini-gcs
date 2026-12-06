@@ -1,6 +1,8 @@
 import csv
+import http.client
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -147,6 +149,74 @@ def test_background_csv_logging_works_without_websocket(tmp_path: Path) -> None:
     with csv_files[0].open("r", encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert len(rows) > 1
+
+
+def test_tile_cache_serves_cached_tile_offline(tmp_path: Path) -> None:
+    tile_dir = tmp_path / "tiles"
+    sample_png = b"\x89PNG\r\n\x1a\nfake-tile-bytes"
+    cached_file = tile_dir / "16" / "38775" / "24782.png"
+    cached_file.parent.mkdir(parents=True, exist_ok=True)
+    cached_file.write_bytes(sample_png)
+
+    app = create_app(
+        logs_dir=tmp_path / "logs",
+        tile_cache_dir=tile_dir,
+        allow_remote_tiles=False,
+    )
+    with TestClient(app) as client:
+        hit = client.get("/api/tiles/16/38775/24782.png")
+        assert hit.status_code == 200
+        assert hit.content == sample_png
+
+        miss = client.get("/api/tiles/16/38775/24783.png")
+        assert miss.status_code == 204
+
+        oob = client.get("/api/tiles/25/0/0.png")
+        assert oob.status_code == 204
+
+
+def test_tile_cache_handles_remote_fetch_errors_and_validates_png(tmp_path: Path) -> None:
+    tile_dir = tmp_path / "tiles"
+    app = create_app(
+        logs_dir=tmp_path / "logs",
+        tile_cache_dir=tile_dir,
+        allow_remote_tiles=True,
+    )
+
+    class _FakeResp:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    with TestClient(app) as client:
+        # Non-PNG captive-portal HTML must return 204 and not be cached
+        with patch("urllib.request.urlopen", return_value=_FakeResp(b"<html>login</html>")):
+            bad = client.get("/api/tiles/16/38775/24780.png")
+            assert bad.status_code == 204
+            assert not (tile_dir / "16" / "38775" / "24780.png").exists()
+
+        # IncompleteRead HTTPException must degrade cleanly to 204
+        with patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"part")):
+            err = client.get("/api/tiles/16/38775/24781.png")
+            assert err.status_code == 204
+
+        # Valid PNG is cached and returned as 200
+        valid_png = b"\x89PNG\r\n\x1a\nvalid-tile"
+        with patch("urllib.request.urlopen", return_value=_FakeResp(valid_png)):
+            ok = client.get("/api/tiles/16/38775/24782.png")
+            assert ok.status_code == 200
+            assert ok.content == valid_png
+            assert (tile_dir / "16" / "38775" / "24782.png").read_bytes() == valid_png
+
+
 
 
 

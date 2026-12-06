@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
+import os
+import tempfile
 import threading
+import urllib.request
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -222,9 +226,12 @@ def create_app(
     web_dir: Path | None = None,
     ws_interval_s: float = 0.2,
     log_interval_s: float = 0.2,
+    tile_cache_dir: Path | str = Path("tile_cache"),
+    allow_remote_tiles: bool = True,
 ) -> FastAPI:
     """Build and configure the FastAPI application for Mini GCS."""
     resolved_web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
+    resolved_tile_cache = Path(tile_cache_dir)
     manager = GCSManager(logs_dir=logs_dir, log_interval_s=log_interval_s)
 
     @asynccontextmanager
@@ -293,6 +300,55 @@ def create_app(
     @application.post("/api/mission/clear", response_model=None)
     def clear_mission() -> dict[str, Any] | JSONResponse:
         return _command_response(manager.clear_mission())
+
+    @application.get("/api/tiles/{z}/{x}/{y}.png", response_model=None)
+    def get_map_tile(z: int, x: int, y: int) -> FileResponse | Response:
+        if z < 0 or z > 19:
+            return Response(status_code=204)
+        max_coord = (1 << z) - 1
+        if x < 0 or x > max_coord or y < 0 or y > max_coord:
+            return Response(status_code=204)
+
+        cache_path = resolved_tile_cache / str(z) / str(x) / f"{y}.png"
+        if cache_path.is_file():
+            return FileResponse(cache_path, media_type="image/png")
+
+        if not allow_remote_tiles:
+            return Response(status_code=204)
+
+        url = f"https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        req = urllib.request.Request(url, headers={"User-Agent": "MiniGCS/0.2"})
+        try:
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                data = resp.read()
+        except (OSError, http.client.HTTPException):
+            return Response(status_code=204)
+
+        if not data or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return Response(status_code=204)
+
+        tmp_name: str | None = None
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                dir=cache_path.parent,
+                suffix=".png.tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_name = tmp_file.name
+                tmp_file.write(data)
+            os.replace(tmp_name, cache_path)
+            tmp_name = None
+        except OSError:
+            pass
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+
+        return Response(content=data, media_type="image/png")
 
     @application.websocket("/ws/telemetry")
     async def telemetry_ws(websocket: WebSocket) -> None:

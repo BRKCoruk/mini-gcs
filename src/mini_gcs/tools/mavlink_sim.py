@@ -13,6 +13,9 @@ from pymavlink import mavutil
 from mini_gcs.core.mock_drone import MockDroneAdapter
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint
 
+# Legacy Phase 1 UDP demo simulator only; Phase 2+ tests must use real SITL/hardware or record-replay.
+UI_DEMO_ONLY = True
+
 _ARDUPILOT_MODE_NUMBERS: dict[str, int] = {
     "STABILIZE": 0,
     "AUTO": 3,
@@ -32,12 +35,16 @@ class MavlinkUdpSimulator:
         host: str = "127.0.0.1",
         port: int = 14550,
         tick_interval_s: float = 0.2,
+        initial_battery_pct: float = 100.0,
     ) -> None:
         self._host = host
         self._port = port
         self._tick_interval_s = tick_interval_s
 
-        self._drone = MockDroneAdapter(auto_tick=False)
+        self._drone = MockDroneAdapter(
+            auto_tick=False,
+            initial_battery_pct=initial_battery_pct,
+        )
         self._conn: Any = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -331,9 +338,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Local MAVLink v2 UDP Test Simulator")
     parser.add_argument("--host", default="127.0.0.1", help="Target GCS host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=14550, help="Target GCS UDP port (default: 14550)")
+    parser.add_argument(
+        "--battery",
+        type=float,
+        default=100.0,
+        help="Initial simulated battery percentage (default: 100.0)",
+    )
     args = parser.parse_args()
 
-    sim = MavlinkUdpSimulator(host=args.host, port=args.port)
+    sim = MavlinkUdpSimulator(
+        host=args.host,
+        port=args.port,
+        initial_battery_pct=args.battery,
+    )
     sim.start()
     print(f"MAVLink UDP simulator streaming to {args.host}:{args.port} (Ctrl+C to stop)")
     try:

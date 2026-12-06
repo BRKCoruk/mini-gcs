@@ -240,7 +240,11 @@ input[type="number"] {
 #map {
   flex: 1;
   min-height: 400px;
-  background: #0f172a;
+  background-color: #0f172a;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 1px, transparent 1px);
+  background-size: 40px 40px;
 }
 
 .side-panel {

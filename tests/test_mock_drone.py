@@ -162,3 +162,12 @@ def test_auto_mission_with_rtl_on_complete_returns_home_and_lands() -> None:
     assert abs(final_state.lon - 32.9951) < 1e-5
 
 
+def test_initial_battery_pct_sets_starting_charge_and_voltage() -> None:
+    drone = MockDroneAdapter(auto_tick=False, initial_battery_pct=15.0)
+    drone.connect()
+    state = drone.get_telemetry()
+    assert state.battery_pct == 15.0
+    assert state.voltage_v == 14.42
+
+
+

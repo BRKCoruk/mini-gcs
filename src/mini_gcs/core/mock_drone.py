@@ -8,6 +8,9 @@ import time
 from mini_gcs.core.adapter import DroneAdapter
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
+# Legacy Phase 1 demo/unit-test simulator only; Phase 2+ tests must not import this module.
+UI_DEMO_ONLY = True
+
 _METERS_PER_DEG_LAT = 111_320.0
 _CLIMB_RATE_MPS = 2.5
 _DESCENT_RATE_MPS = 2.0
@@ -28,11 +31,13 @@ class MockDroneAdapter(DroneAdapter):
         tick_interval_s: float = 0.2,
         home_lat: float = 40.1281,
         home_lon: float = 32.9951,
+        initial_battery_pct: float = 100.0,
     ) -> None:
         self._auto_tick = auto_tick
         self._tick_interval_s = tick_interval_s
         self._home_lat = home_lat
         self._home_lon = home_lon
+        self._initial_battery_pct = max(0.0, min(100.0, float(initial_battery_pct)))
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -69,8 +74,8 @@ class MockDroneAdapter(DroneAdapter):
                 alt_rel_m=0.0,
                 groundspeed_mps=0.0,
                 heading_deg=0.0,
-                battery_pct=100.0,
-                voltage_v=16.8,
+                battery_pct=self._initial_battery_pct,
+                voltage_v=round(14.0 + (self._initial_battery_pct / 100.0) * 2.8, 2),
                 gps_satellites=12,
                 timestamp_utc=utc_now_iso(),
             )

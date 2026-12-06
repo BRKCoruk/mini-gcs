@@ -60,3 +60,13 @@ class DroneAdapter(ABC):
     @abstractmethod
     def clear_mission(self) -> CommandResult:
         """Clear any stored mission waypoints on the drone."""
+
+    @abstractmethod
+    def send_velocity_body(
+        self,
+        vx_mps: float,
+        vy_mps: float,
+        vz_mps: float,
+        yaw_rate_dps: float,
+    ) -> CommandResult:
+        """Send a body-frame velocity and yaw-rate setpoint (m/s, deg/s)."""

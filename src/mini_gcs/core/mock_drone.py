@@ -52,6 +52,8 @@ class MockDroneAdapter(DroneAdapter):
         self._mission_index = 0
         self._rtl_on_complete = False
         self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
+        self._body_vel_cmd: tuple[float, float, float, float] | None = None
+        self._body_vel_expiry = 0.0
 
     def connect(self, endpoint: str = "mock://local") -> CommandResult:
         """Connect to the simulated drone and optionally start background ticks."""
@@ -65,6 +67,8 @@ class MockDroneAdapter(DroneAdapter):
             self._mission_index = 0
             self._rtl_on_complete = False
             self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
+            self._body_vel_cmd = None
+            self._body_vel_expiry = 0.0
             self._state = TelemetryState(
                 connected=True,
                 armed=False,
@@ -202,6 +206,37 @@ class MockDroneAdapter(DroneAdapter):
                 f"Target speed set to {self._cruise_speed_mps:.1f} m/s.",
             )
 
+    def send_velocity_body(
+        self,
+        vx_mps: float,
+        vy_mps: float,
+        vz_mps: float,
+        yaw_rate_dps: float,
+    ) -> CommandResult:
+        """Apply a body-frame velocity setpoint in GUIDED mode for demo/UI feedback."""
+        values = (vx_mps, vy_mps, vz_mps, yaw_rate_dps)
+        if not all(math.isfinite(val) for val in values):
+            return CommandResult(False, "send_velocity_body", "Velocity values must be finite numbers.")
+        with self._lock:
+            if err := self._require_connected("send_velocity_body"):
+                return err
+            is_brake = all(val == 0.0 for val in values)
+            if not is_brake and self._state.mode != "GUIDED":
+                return CommandResult(
+                    False,
+                    "send_velocity_body",
+                    f"Velocity commands require GUIDED mode (current: {self._state.mode}).",
+                )
+            if is_brake:
+                self._body_vel_cmd = None
+                self._body_vel_expiry = 0.0
+                self._state.groundspeed_mps = 0.0
+            else:
+                self._body_vel_cmd = (float(vx_mps), float(vy_mps), float(vz_mps), float(yaw_rate_dps))
+                self._body_vel_expiry = time.monotonic() + 1.5
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(True, "send_velocity_body", "Body velocity setpoint sent.")
+
     def upload_mission(
         self,
         waypoints: list[Waypoint],
@@ -318,6 +353,23 @@ class MockDroneAdapter(DroneAdapter):
         return None
 
     def _step_guided(self, dt: float) -> None:
+        if self._body_vel_cmd is not None and time.monotonic() <= self._body_vel_expiry:
+            vx, vy, vz, yaw_rate_dps = self._body_vel_cmd
+            hdg_rad = math.radians(self._state.heading_deg)
+            vn = vx * math.cos(hdg_rad) - vy * math.sin(hdg_rad)
+            ve = vx * math.sin(hdg_rad) + vy * math.cos(hdg_rad)
+            self._north_m += vn * dt
+            self._east_m += ve * dt
+            self._state.alt_rel_m = max(0.0, round(self._state.alt_rel_m - vz * dt, 3))
+            self._target_alt_m = self._state.alt_rel_m
+            self._state.heading_deg = round((self._state.heading_deg + yaw_rate_dps * dt) % 360.0, 1)
+            self._state.groundspeed_mps = round(math.hypot(vn, ve), 2)
+            return
+
+        if self._body_vel_cmd is not None:
+            self._body_vel_cmd = None
+            self._state.groundspeed_mps = 0.0
+
         if self._state.alt_rel_m < self._target_alt_m - 0.05:
             self._state.alt_rel_m = min(
                 self._target_alt_m,

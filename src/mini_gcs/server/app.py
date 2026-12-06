@@ -25,6 +25,7 @@ from mini_gcs.core import (
     TelemetryState,
     Waypoint,
 )
+from mini_gcs.guidance import GuidanceConfig, GuidanceEngine
 from mini_gcs.vision import VisionPipeline
 
 
@@ -57,6 +58,15 @@ class VisionStartRequest(BaseModel):
     pace_file: bool = True
 
 
+class GuidanceStartRequest(BaseModel):
+    camera_mount: Literal["forward", "downward"] = "forward"
+    max_vx_mps: float = 2.0
+    max_vy_mps: float = 1.5
+    max_vz_mps: float = 0.8
+    max_yaw_rate_dps: float = 25.0
+    target_lost_timeout_s: float = 3.0
+
+
 class GCSManager:
     """Coordinates active drone adapter lifecycle, commands, and flight logging."""
 
@@ -65,6 +75,7 @@ class GCSManager:
         logs_dir: Path | str = Path("logs"),
         log_interval_s: float = 0.2,
     ) -> None:
+        self._lifecycle_lock = threading.RLock()
         self._lock = threading.Lock()
         self._adapter: DroneAdapter | None = None
         self._backend: str | None = None
@@ -78,58 +89,62 @@ class GCSManager:
 
     def connect(self, backend: Literal["mock", "mavlink"], endpoint: str) -> CommandResult:
         """Disconnect any active session, connect the requested backend, and start logging."""
-        self.disconnect()
+        with self._lifecycle_lock:
+            self.disconnect()
 
-        adapter: DroneAdapter
-        if backend == "mock":
-            adapter = MockDroneAdapter(auto_tick=True)
-        elif backend == "mavlink":
-            adapter = MavlinkDroneAdapter()
-        else:
-            return CommandResult(False, "connect", f"Unsupported backend: {backend}")
+            adapter: DroneAdapter
+            if backend == "mock":
+                adapter = MockDroneAdapter(auto_tick=True)
+            elif backend == "mavlink":
+                adapter = MavlinkDroneAdapter()
+            else:
+                return CommandResult(False, "connect", f"Unsupported backend: {backend}")
 
-        result = adapter.connect(endpoint)
-        if not result.ok:
+            result = adapter.connect(endpoint)
+            if not result.ok:
+                return result
+
+            with self._lock:
+                self._adapter = adapter
+                self._backend = backend
+                self._endpoint = endpoint
+                self._mission = []
+                self._rtl_on_complete = False
+                self._logger.start(prefix=backend)
+                self._logger.log(adapter.get_telemetry())
+                self._log_stop_event.clear()
+                self._log_thread = threading.Thread(
+                    target=self._log_loop,
+                    name="gcs-flight-logger",
+                    daemon=True,
+                )
+                self._log_thread.start()
+
             return result
-
-        with self._lock:
-            self._adapter = adapter
-            self._backend = backend
-            self._endpoint = endpoint
-            self._mission = []
-            self._rtl_on_complete = False
-            self._logger.start(prefix=backend)
-            self._logger.log(adapter.get_telemetry())
-            self._log_stop_event.clear()
-            self._log_thread = threading.Thread(
-                target=self._log_loop,
-                name="gcs-flight-logger",
-                daemon=True,
-            )
-            self._log_thread.start()
-
-        return result
 
     def disconnect(self) -> CommandResult:
         """Disconnect the active adapter and stop background flight logging."""
-        self._log_stop_event.set()
-        log_thread = self._log_thread
-        self._log_thread = None
-        if log_thread is not None and log_thread.is_alive():
-            log_thread.join(timeout=1.0)
+        with self._lifecycle_lock:
+            with self._lock:
+                self._log_stop_event.set()
+                log_thread = self._log_thread
+                self._log_thread = None
 
-        with self._lock:
-            adapter = self._adapter
-            self._adapter = None
-            self._backend = None
-            self._endpoint = None
-            self._mission = []
-            self._rtl_on_complete = False
-            self._logger.stop()
+            if log_thread is not None and log_thread.is_alive():
+                log_thread.join(timeout=1.0)
 
-        if adapter is None:
-            return CommandResult(True, "disconnect", "Already disconnected.")
-        return adapter.disconnect()
+            with self._lock:
+                adapter = self._adapter
+                self._adapter = None
+                self._backend = None
+                self._endpoint = None
+                self._mission = []
+                self._rtl_on_complete = False
+                self._logger.stop()
+
+            if adapter is None:
+                return CommandResult(True, "disconnect", "Already disconnected.")
+            return adapter.disconnect()
 
     def execute_command(
         self,
@@ -197,6 +212,26 @@ class GCSManager:
                 self._rtl_on_complete = False
         return result
 
+    def get_telemetry(self) -> TelemetryState:
+        """Return latest telemetry snapshot from the active adapter."""
+        with self._lock:
+            adapter = self._adapter
+        return TelemetryState() if adapter is None else adapter.get_telemetry()
+
+    def send_velocity_body(
+        self,
+        vx_mps: float,
+        vy_mps: float,
+        vz_mps: float,
+        yaw_rate_dps: float,
+    ) -> CommandResult:
+        """Forward a body-frame velocity setpoint to the connected drone adapter."""
+        with self._lock:
+            adapter = self._adapter
+        if adapter is None:
+            return CommandResult(False, "send_velocity_body", "No drone is connected.")
+        return adapter.send_velocity_body(vx_mps, vy_mps, vz_mps, yaw_rate_dps)
+
     def get_state(self) -> dict[str, Any]:
         """Return connection metadata and latest telemetry."""
         with self._lock:
@@ -242,18 +277,26 @@ def create_app(
     resolved_tile_cache = Path(tile_cache_dir)
     manager = GCSManager(logs_dir=logs_dir, log_interval_s=log_interval_s)
     vision = VisionPipeline(logs_dir=logs_dir)
+    guidance = GuidanceEngine(
+        telemetry_provider=manager.get_telemetry,
+        vision_provider=vision.get_state,
+        velocity_sender=manager.send_velocity_body,
+        logs_dir=logs_dir,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            guidance.stop(reason="Sunucu kapatıldı")
             vision.stop()
             manager.disconnect()
 
-    application = FastAPI(title="Mini GCS", version="0.3.0", lifespan=lifespan)
+    application = FastAPI(title="Mini GCS", version="0.4.0", lifespan=lifespan)
     application.state.gcs_manager = manager
     application.state.vision_pipeline = vision
+    application.state.guidance_engine = guidance
 
     if resolved_web_dir.is_dir():
         application.mount(
@@ -272,6 +315,7 @@ def create_app(
     def _full_state() -> dict[str, Any]:
         payload = manager.get_state()
         payload["vision"] = vision.get_state().to_dict()
+        payload["guidance"] = guidance.get_state().to_dict()
         return payload
 
     @application.get("/api/state")
@@ -286,14 +330,18 @@ def create_app(
 
     @application.post("/api/connect", response_model=None)
     def connect(req: ConnectRequest) -> dict[str, Any] | JSONResponse:
+        guidance.stop(reason="Yeni bağlantı başlatıldı")
         return _command_response(manager.connect(req.backend, req.endpoint))
 
     @application.post("/api/disconnect")
     def disconnect() -> dict[str, Any]:
+        guidance.stop(reason="Bağlantı kesildi")
         return manager.disconnect().to_dict()
 
     @application.post("/api/command", response_model=None)
     def command(req: CommandRequest) -> dict[str, Any] | JSONResponse:
+        if req.action in {"disarm", "land", "rtl"}:
+            guidance.stop(reason=f"Kullanıcı {req.action.upper()} komutu verdi")
         return _command_response(
             manager.execute_command(
                 req.action,
@@ -311,11 +359,35 @@ def create_app(
 
     @application.post("/api/mission/start", response_model=None)
     def start_mission() -> dict[str, Any] | JSONResponse:
+        guidance.stop(reason="Otonom rota görevi başlatıldı")
         return _command_response(manager.start_mission())
 
     @application.post("/api/mission/clear", response_model=None)
     def clear_mission() -> dict[str, Any] | JSONResponse:
         return _command_response(manager.clear_mission())
+
+    @application.get("/api/guidance/state")
+    def get_guidance_state() -> dict[str, Any]:
+        return guidance.get_state().to_dict()
+
+    @application.post("/api/guidance/start", response_model=None)
+    def start_guidance(req: GuidanceStartRequest) -> dict[str, Any] | JSONResponse:
+        try:
+            cfg = GuidanceConfig(
+                camera_mount=req.camera_mount,
+                max_vx_mps=req.max_vx_mps,
+                max_vy_mps=req.max_vy_mps,
+                max_vz_mps=req.max_vz_mps,
+                max_yaw_rate_dps=req.max_yaw_rate_dps,
+                target_lost_timeout_s=req.target_lost_timeout_s,
+            )
+        except ValueError as exc:
+            return _command_response(CommandResult(False, "GUIDANCE_START", str(exc)))
+        return _command_response(guidance.start(cfg))
+
+    @application.post("/api/guidance/stop")
+    def stop_guidance() -> dict[str, Any]:
+        return guidance.stop(reason="Kullanıcı durdurdu").to_dict()
 
     @application.get("/api/vision/state")
     def get_vision_state() -> dict[str, Any]:
@@ -323,6 +395,7 @@ def create_app(
 
     @application.post("/api/vision/start", response_model=None)
     def start_vision(req: VisionStartRequest) -> dict[str, Any] | JSONResponse:
+        guidance.stop(reason="Kamera kaynağı değiştirildi")
         return _command_response(
             vision.start(
                 req.source,
@@ -334,6 +407,7 @@ def create_app(
 
     @application.post("/api/vision/stop")
     def stop_vision() -> dict[str, Any]:
+        guidance.stop(reason="Kamera akışı kapatıldı")
         return vision.stop().to_dict()
 
     @application.get("/api/vision/stream", response_model=None)

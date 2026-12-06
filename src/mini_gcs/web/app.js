@@ -41,6 +41,13 @@ const elVisionOffset = document.getElementById("val-vision-offset");
 const elVisionFps = document.getElementById("val-vision-fps");
 const elVisionLatency = document.getElementById("val-vision-latency");
 
+const guidanceMountSelect = document.getElementById("guidance-mount");
+const btnGuidanceStart = document.getElementById("btn-guidance-start");
+const btnGuidanceStop = document.getElementById("btn-guidance-stop");
+const guidanceBadge = document.getElementById("guidance-badge");
+const elGuidanceVel = document.getElementById("val-guidance-vel");
+const elGuidanceReason = document.getElementById("val-guidance-reason");
+
 let map = null;
 let droneMarker = null;
 let flightTrack = null;
@@ -52,6 +59,8 @@ let hasCenteredOnDrone = false;
 let lastDroneCoords = null;
 let lastSeenStatusText = "";
 let lastSeenVisionError = "";
+let lastSeenGuidanceReason = "";
+let hasGuidanceSnapshot = false;
 let wasConnected = false;
 let manualDisconnect = false;
 let ws = null;
@@ -251,7 +260,60 @@ function updateUI(payload) {
   }
 
   updateVisionUI(payload.vision || {});
+  updateGuidanceUI(payload.guidance || {});
   updateMap(t);
+}
+
+function updateGuidanceUI(g) {
+  const isActive = Boolean(g.active);
+  const status = g.status || "IDLE";
+  btnGuidanceStart.disabled = isActive;
+  btnGuidanceStop.disabled = !isActive;
+
+  if (isActive && status === "TRACKING") {
+    guidanceBadge.textContent = "TAKİPTE";
+    guidanceBadge.className = "badge badge-online";
+  } else if (isActive) {
+    guidanceBadge.textContent = "BEKLEMEDE";
+    guidanceBadge.className = "badge badge-warn";
+  } else if (status === "STOPPED") {
+    guidanceBadge.textContent = "DURDU";
+    guidanceBadge.className = "badge badge-offline";
+  } else {
+    guidanceBadge.textContent = "KAPALI";
+    guidanceBadge.className = "badge badge-offline";
+  }
+
+  const cmd = g.command || {};
+  const vx = Number(cmd.vx_mps || 0).toFixed(2);
+  const vy = Number(cmd.vy_mps || 0).toFixed(2);
+  const vz = Number(cmd.vz_mps || 0).toFixed(2);
+  const yaw = Number(cmd.yaw_rate_dps || 0).toFixed(1);
+  elGuidanceVel.textContent = `${vx} / ${vy} / ${vz} | ${yaw}°/s`;
+
+  if (isActive && status === "TRACKING") {
+    elGuidanceReason.textContent = `Aktif (${g.commands_sent || 0} komut)`;
+  } else if (isActive) {
+    elGuidanceReason.textContent = "Hedef bekleniyor (Fren)";
+  } else if (g.stop_reason) {
+    elGuidanceReason.textContent = g.stop_reason;
+  } else {
+    elGuidanceReason.textContent = "Beklemede";
+  }
+
+  if (!hasGuidanceSnapshot) {
+    hasGuidanceSnapshot = true;
+    if (!isActive && g.stop_reason) {
+      lastSeenGuidanceReason = g.stop_reason;
+    }
+  } else if (!isActive && g.stop_reason && g.stop_reason !== lastSeenGuidanceReason) {
+    lastSeenGuidanceReason = g.stop_reason;
+    if (g.stop_reason !== "Kullanıcı durdurdu") {
+      appendLog(`GÜDÜM: ${g.stop_reason}`, "err");
+    }
+  } else if (isActive) {
+    lastSeenGuidanceReason = "";
+  }
 }
 
 function updateVisionUI(v) {
@@ -520,6 +582,41 @@ btnVisionStop.addEventListener("click", async () => {
     await refreshState();
   } catch (err) {
     appendLog(`Kamera durdurma hatası: ${err}`, "err");
+  }
+});
+
+btnGuidanceStart.addEventListener("click", async () => {
+  const cameraMount = guidanceMountSelect.value || "forward";
+  btnGuidanceStart.disabled = true;
+  try {
+    const { status, data } = await postJSON("/api/guidance/start", {
+      camera_mount: cameraMount,
+    });
+    const msg = extractResponseMessage(data, status, "Otonom takip başlatılamadı.");
+    if (!data || !data.ok) {
+      lastSeenGuidanceReason = msg;
+    }
+    appendLog(`GÜDÜM: ${msg}`, data && data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Takip başlatma hatası: ${err}`, "err");
+  } finally {
+    await refreshState();
+  }
+});
+
+btnGuidanceStop.addEventListener("click", async () => {
+  btnGuidanceStop.disabled = true;
+  lastSeenGuidanceReason = "Kullanıcı durdurdu";
+  try {
+    const { status, data } = await postJSON("/api/guidance/stop");
+    const msg = extractResponseMessage(data, status, "Otonom takip kesildi.");
+    appendLog(`GÜDÜM: ${msg}`, data && data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Takip durdurma hatası: ${err}`, "err");
+  } finally {
+    await refreshState();
   }
 });
 

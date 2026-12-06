@@ -12,7 +12,7 @@
     <div class="brand">
       <span class="brand-dot" id="brand-dot"></span>
       <h1>Mini GCS</h1>
-      <span class="version">v0.3</span>
+      <span class="version">v0.4</span>
     </div>
 
     <div class="conn-controls">
@@ -144,6 +144,31 @@
           <button class="btn btn-success" data-action="takeoff" type="button">TAKEOFF</button>
           <button class="btn btn-primary" data-action="land" type="button">LAND</button>
           <button class="btn btn-danger btn-wide" data-action="rtl" type="button">RTL (EVE DÖN)</button>
+        </div>
+      </section>
+
+      <section class="card guidance-card">
+        <div class="vision-header">
+          <h2 class="panel-title">Otonom Hedef Takibi</h2>
+          <span id="guidance-badge" class="badge badge-offline">KAPALI</span>
+        </div>
+        <div class="guidance-controls">
+          <select id="guidance-mount" aria-label="Kamera Yerleşimi">
+            <option value="forward" selected>Öne Bakan (Takip)</option>
+            <option value="downward">Aşağı Bakan (Ortalama)</option>
+          </select>
+          <button id="btn-guidance-start" class="btn btn-success btn-small" type="button">Takibi Başlat</button>
+          <button id="btn-guidance-stop" class="btn btn-danger btn-small" type="button" disabled>Takibi Kes (Acil Dur)</button>
+        </div>
+        <div class="guidance-metrics">
+          <div class="metric">
+            <span class="metric-label">Gövde Hızı / Yaw</span>
+            <span class="metric-value mono" id="val-guidance-vel">0.0 / 0.0 / 0.0 | 0°/s</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Durum / Son Neden</span>
+            <span class="metric-value" id="val-guidance-reason">Beklemede</span>
+          </div>
         </div>
       </section>
 

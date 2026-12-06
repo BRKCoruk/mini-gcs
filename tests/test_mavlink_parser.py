@@ -1,3 +1,6 @@
+import math
+
+import pytest
 from pymavlink import mavutil
 
 from mini_gcs.core.mavlink_drone import MavlinkDroneAdapter
@@ -117,4 +120,46 @@ def test_mavlink_statustext_bytes_parsed_cleanly() -> None:
         FakeMessage("STATUSTEXT", text=b"PreArm: Need 3D Fix\x00\x00\x00")
     )
     assert adapter.get_telemetry().status_text == "PreArm: Need 3D Fix"
+
+
+class _FakeMavSender:
+    def __init__(self) -> None:
+        self.sent_calls: list[tuple[object, ...]] = []
+
+    def set_position_target_local_ned_send(self, *args: object) -> None:
+        self.sent_calls.append(args)
+
+
+class _FakeConn:
+    target_system = 1
+    target_component = 1
+
+    def __init__(self) -> None:
+        self.mav = _FakeMavSender()
+
+
+def test_mavlink_send_velocity_body_encoding_and_guards() -> None:
+    adapter = MavlinkDroneAdapter()
+    # Rejected when disconnected
+    assert not adapter.send_velocity_body(1.0, 0.0, 0.0, 10.0).ok
+    # Rejected on non-finite inputs
+    assert not adapter.send_velocity_body(float("nan"), 0.0, 0.0, 0.0).ok
+
+    fake_conn = _FakeConn()
+    adapter._conn = fake_conn
+    adapter._state.connected = True
+    adapter._state.mode = "AUTO"
+
+    # Non-zero velocity rejected outside GUIDED, zero brake permitted
+    assert not adapter.send_velocity_body(1.0, 0.0, 0.0, 10.0).ok
+    assert adapter.send_velocity_body(0.0, 0.0, 0.0, 0.0).ok
+
+    adapter._state.mode = "GUIDED"
+    res = adapter.send_velocity_body(1.2, -0.3, 0.4, 20.0)
+    assert res.ok
+    last_call = fake_conn.mav.sent_calls[-1]
+    assert last_call[3] == mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED
+    assert last_call[4] == 0x05C7
+    assert last_call[8:11] == (1.2, -0.3, 0.4)
+    assert last_call[15] == pytest.approx(math.radians(20.0))
 

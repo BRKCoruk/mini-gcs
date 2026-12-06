@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 import queue
 import threading
@@ -17,6 +18,7 @@ from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_no
 _MAX_TAKEOFF_ALT_M = 120.0
 _MIN_SPEED_MPS = 1.0
 _MAX_SPEED_MPS = 25.0
+_VEL_BODY_TYPE_MASK = 0x05C7
 
 
 class MavlinkDroneAdapter(DroneAdapter):
@@ -164,8 +166,16 @@ class MavlinkDroneAdapter(DroneAdapter):
             )
 
         def _set_guided(conn: Any) -> None:
-            if hasattr(conn, "set_mode_apm"):
+            with self._lock:
+                already_guided = self._state.mode == "GUIDED"
+            if not already_guided and hasattr(conn, "set_mode_apm"):
                 conn.set_mode_apm("GUIDED")
+                deadline = time.monotonic() + 0.6
+                while time.monotonic() < deadline:
+                    with self._lock:
+                        if self._state.mode == "GUIDED":
+                            break
+                    time.sleep(0.05)
 
         return self._send_command_and_wait(
             "takeoff",
@@ -205,6 +215,55 @@ class MavlinkDroneAdapter(DroneAdapter):
             params=(1, float(speed_mps), -1, 0, 0, 0, 0),
             success_msg=f"Target speed set to {speed_mps:.1f} m/s.",
         )
+
+    def send_velocity_body(
+        self,
+        vx_mps: float,
+        vy_mps: float,
+        vz_mps: float,
+        yaw_rate_dps: float,
+    ) -> CommandResult:
+        """Send SET_POSITION_TARGET_LOCAL_NED velocity + yaw_rate in BODY_OFFSET_NED."""
+        values = (vx_mps, vy_mps, vz_mps, yaw_rate_dps)
+        if not all(math.isfinite(val) for val in values):
+            return CommandResult(False, "send_velocity_body", "Velocity values must be finite numbers.")
+
+        conn, err = self._require_connection("send_velocity_body")
+        if err is not None:
+            return err
+
+        is_brake = all(val == 0.0 for val in values)
+        with self._lock:
+            mode = self._state.mode
+        if not is_brake and mode != "GUIDED":
+            return CommandResult(
+                False,
+                "send_velocity_body",
+                f"Velocity commands require GUIDED mode (current: {mode}).",
+            )
+
+        try:
+            conn.mav.set_position_target_local_ned_send(
+                0,
+                conn.target_system,
+                conn.target_component,
+                mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
+                _VEL_BODY_TYPE_MASK,
+                0.0,
+                0.0,
+                0.0,
+                float(vx_mps),
+                float(vy_mps),
+                float(vz_mps),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                math.radians(yaw_rate_dps),
+            )
+            return CommandResult(True, "send_velocity_body", "Body velocity setpoint sent.")
+        except Exception as exc:
+            return CommandResult(False, "send_velocity_body", f"Failed to send velocity: {exc}")
 
     def upload_mission(
         self,

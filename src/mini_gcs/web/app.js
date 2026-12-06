@@ -187,13 +187,32 @@ function updateUI(payload) {
   updateMap(t);
 }
 
+function extractResponseMessage(data, status, fallback) {
+  if (data && typeof data.message === "string" && data.message) {
+    return data.message;
+  }
+  if (data && typeof data.detail === "string" && data.detail) {
+    return data.detail;
+  }
+  if (data && Array.isArray(data.detail)) {
+    const msgs = data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+    if (msgs) return msgs;
+  }
+  return `${fallback} (HTTP ${status})`;
+}
+
 async function postJSON(url, body) {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await response.json();
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
   return { status: response.status, data };
 }
 
@@ -241,8 +260,15 @@ btnConnect.addEventListener("click", async () => {
   hasCenteredOnDrone = false;
 
   try {
-    const { data } = await postJSON("/api/connect", { backend, endpoint });
-    appendLog(data.message || "Bağlantı denendi.", data.ok ? "ok" : "err");
+    const { status, data } = await postJSON("/api/connect", { backend, endpoint });
+    if (data && data.ok) {
+      trackPoints = [];
+      if (flightTrack) {
+        flightTrack.setLatLngs([]);
+      }
+    }
+    const msg = extractResponseMessage(data, status, "Bağlantı denendi.");
+    appendLog(msg, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
     appendLog(`Bağlantı hatası: ${err}`, "err");
@@ -251,8 +277,9 @@ btnConnect.addEventListener("click", async () => {
 
 btnDisconnect.addEventListener("click", async () => {
   try {
-    const { data } = await postJSON("/api/disconnect");
-    appendLog(data.message || "Bağlantı kesildi.", data.ok ? "ok" : "err");
+    const { status, data } = await postJSON("/api/disconnect");
+    const msg = extractResponseMessage(data, status, "Bağlantı kesildi.");
+    appendLog(msg, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
     appendLog(`Bağlantı kesme hatası: ${err}`, "err");
@@ -266,12 +293,13 @@ commandButtons.forEach((btn) => {
     const speed = Number(speedInput.value) || 6;
 
     try {
-      const { data } = await postJSON("/api/command", {
+      const { status, data } = await postJSON("/api/command", {
         action,
         altitude_m: altitude,
         speed_mps: speed,
       });
-      appendLog(`${action.toUpperCase()}: ${data.message}`, data.ok ? "ok" : "err");
+      const msg = extractResponseMessage(data, status, "Komut yanıtı alınamadı.");
+      appendLog(`${action.toUpperCase()}: ${msg}`, data && data.ok ? "ok" : "err");
       await refreshState();
     } catch (err) {
       appendLog(`${action.toUpperCase()} hatası: ${err}`, "err");
@@ -286,10 +314,11 @@ btnMissionUpload.addEventListener("click", async () => {
   }
 
   try {
-    const { data } = await postJSON("/api/mission/upload", {
+    const { status, data } = await postJSON("/api/mission/upload", {
       waypoints: plannedWaypoints,
     });
-    appendLog(`ROTA YÜKLE: ${data.message}`, data.ok ? "ok" : "err");
+    const msg = extractResponseMessage(data, status, "Rota yüklenemedi.");
+    appendLog(`ROTA YÜKLE: ${msg}`, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
     appendLog(`Rota yükleme hatası: ${err}`, "err");
@@ -298,8 +327,9 @@ btnMissionUpload.addEventListener("click", async () => {
 
 btnMissionStart.addEventListener("click", async () => {
   try {
-    const { data } = await postJSON("/api/mission/start");
-    appendLog(`GÖREV BAŞLAT: ${data.message}`, data.ok ? "ok" : "err");
+    const { status, data } = await postJSON("/api/mission/start");
+    const msg = extractResponseMessage(data, status, "Görev başlatılamadı.");
+    appendLog(`GÖREV BAŞLAT: ${msg}`, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
     appendLog(`Görev başlatma hatası: ${err}`, "err");
@@ -311,8 +341,9 @@ btnMissionClear.addEventListener("click", async () => {
   renderPlannedMission();
 
   try {
-    const { data } = await postJSON("/api/mission/clear");
-    appendLog(`ROTA TEMİZLE: ${data.message}`, data.ok ? "ok" : "err");
+    const { status, data } = await postJSON("/api/mission/clear");
+    const msg = extractResponseMessage(data, status, "Rota temizlendi.");
+    appendLog(`ROTA TEMİZLE: ${msg}`, data && data.ok ? "ok" : "err");
     await refreshState();
   } catch (err) {
     appendLog("Haritadaki rota noktaları temizlendi.");

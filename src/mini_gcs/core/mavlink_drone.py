@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import copy
+import os
+import queue
 import threading
 import time
 from collections.abc import Callable
 from typing import Any
 
+os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
 
 from mini_gcs.core.adapter import DroneAdapter
@@ -15,17 +18,19 @@ _MAX_TAKEOFF_ALT_M = 120.0
 
 
 class MavlinkDroneAdapter(DroneAdapter):
-    """MAVLink drone adapter for ArduPilot SITL, Pixhawk, and compatible autopilots."""
+    """MAVLink drone adapter with COMMAND_ACK and mission upload handshake."""
 
     def __init__(
         self,
         *,
         heartbeat_timeout_s: float = 3.0,
         connect_timeout_s: float = 5.0,
+        ack_timeout_s: float = 2.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._heartbeat_timeout_s = heartbeat_timeout_s
         self._connect_timeout_s = connect_timeout_s
+        self._ack_timeout_s = ack_timeout_s
         self._clock = clock
 
         self._lock = threading.Lock()
@@ -34,6 +39,9 @@ class MavlinkDroneAdapter(DroneAdapter):
         self._conn: Any = None
         self._state = TelemetryState()
         self._last_heartbeat_monotonic: float | None = None
+
+        self._cmd_ack_queue: queue.Queue[tuple[int, int]] = queue.Queue()
+        self._mission_event_queue: queue.Queue[tuple[str, int]] = queue.Queue()
 
     def connect(self, endpoint: str = "udp:127.0.0.1:14550") -> CommandResult:
         """Open a MAVLink connection, wait for initial heartbeat, and start listening."""
@@ -54,6 +62,9 @@ class MavlinkDroneAdapter(DroneAdapter):
                 "connect",
                 f"No heartbeat received from {endpoint} within {self._connect_timeout_s:g}s.",
             )
+
+        self._drain_queue(self._cmd_ack_queue)
+        self._drain_queue(self._mission_event_queue)
 
         with self._lock:
             self._conn = conn
@@ -86,7 +97,12 @@ class MavlinkDroneAdapter(DroneAdapter):
             self._state.armed = False
             self._state.mode = "DISCONNECTED"
             self._state.groundspeed_mps = 0.0
+            self._state.mission_current = 0
+            self._state.mission_total = 0
             self._state.timestamp_utc = utc_now_iso()
+
+        self._drain_queue(self._cmd_ack_queue)
+        self._drain_queue(self._mission_event_queue)
 
         if conn is not None:
             try:
@@ -109,15 +125,25 @@ class MavlinkDroneAdapter(DroneAdapter):
             return snapshot
 
     def arm(self) -> CommandResult:
-        """Send MAVLink arm command."""
-        return self._send_arm_disarm(arm=True)
+        """Send MAVLink arm command and wait for COMMAND_ACK."""
+        return self._send_command_and_wait(
+            "arm",
+            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+            params=(1, 0, 0, 0, 0, 0, 0),
+            success_msg="Motors armed.",
+        )
 
     def disarm(self) -> CommandResult:
-        """Send MAVLink disarm command."""
-        return self._send_arm_disarm(arm=False)
+        """Send MAVLink disarm command and wait for COMMAND_ACK."""
+        return self._send_command_and_wait(
+            "disarm",
+            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+            params=(0, 0, 0, 0, 0, 0, 0),
+            success_msg="Motors disarmed.",
+        )
 
     def takeoff(self, altitude_m: float) -> CommandResult:
-        """Switch to GUIDED mode and send MAV_CMD_NAV_TAKEOFF."""
+        """Switch to GUIDED mode, send MAV_CMD_NAV_TAKEOFF, and wait for COMMAND_ACK."""
         if altitude_m <= 0 or altitude_m > _MAX_TAKEOFF_ALT_M:
             return CommandResult(
                 False,
@@ -125,48 +151,36 @@ class MavlinkDroneAdapter(DroneAdapter):
                 f"Altitude must be between 0 and {_MAX_TAKEOFF_ALT_M:g} m.",
             )
 
-        conn, err = self._require_connection("takeoff")
-        if err is not None:
-            return err
-
-        try:
+        def _set_guided(conn: Any) -> None:
             if hasattr(conn, "set_mode_apm"):
                 conn.set_mode_apm("GUIDED")
-            conn.mav.command_long_send(
-                conn.target_system,
-                conn.target_component,
-                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                float(altitude_m),
-            )
-            return CommandResult(True, "takeoff", f"Takeoff command sent ({altitude_m:.1f} m).")
-        except Exception as exc:
-            return CommandResult(False, "takeoff", f"Failed to send takeoff: {exc}")
+
+        return self._send_command_and_wait(
+            "takeoff",
+            mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+            params=(0, 0, 0, 0, 0, 0, float(altitude_m)),
+            success_msg=f"Takeoff accepted ({altitude_m:.1f} m).",
+            pre_action=_set_guided,
+        )
 
     def land(self) -> CommandResult:
-        """Send MAV_CMD_NAV_LAND command."""
-        return self._send_simple_command(
+        """Send MAV_CMD_NAV_LAND command and wait for COMMAND_ACK."""
+        return self._send_command_and_wait(
             "land",
             mavutil.mavlink.MAV_CMD_NAV_LAND,
-            "Land command sent.",
+            success_msg="Land command accepted.",
         )
 
     def rtl(self) -> CommandResult:
-        """Send MAV_CMD_NAV_RETURN_TO_LAUNCH command."""
-        return self._send_simple_command(
+        """Send MAV_CMD_NAV_RETURN_TO_LAUNCH command and wait for COMMAND_ACK."""
+        return self._send_command_and_wait(
             "rtl",
             mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
-            "RTL command sent.",
+            success_msg="RTL command accepted.",
         )
 
     def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
-        """Upload waypoints to the autopilot using MAVLink mission items."""
+        """Upload waypoints using the MAVLink mission count/request/ack handshake."""
         if not waypoints:
             return CommandResult(
                 False,
@@ -185,95 +199,152 @@ class MavlinkDroneAdapter(DroneAdapter):
         if err is not None:
             return err
 
+        self._drain_queue(self._mission_event_queue)
         try:
-            conn.mav.mission_clear_all_send(conn.target_system, conn.target_component)
             conn.mav.mission_count_send(
                 conn.target_system,
                 conn.target_component,
                 len(waypoints),
             )
-            for seq, wp in enumerate(waypoints):
-                conn.mav.mission_item_int_send(
-                    conn.target_system,
-                    conn.target_component,
-                    seq,
-                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-                    mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-                    0,
-                    1,
-                    0,
-                    0,
-                    0,
-                    0,
-                    int(round(wp.lat * 1e7)),
-                    int(round(wp.lon * 1e7)),
-                    float(wp.alt_m),
-                )
-            with self._lock:
-                self._state.mission_total = len(waypoints)
-                self._state.mission_current = 0
-                self._state.timestamp_utc = utc_now_iso()
-            return CommandResult(
-                True,
-                "upload_mission",
-                f"Uploaded {len(waypoints)} waypoint(s) via MAVLink.",
-            )
         except Exception as exc:
-            return CommandResult(False, "upload_mission", f"Failed to upload mission: {exc}")
+            return CommandResult(False, "upload_mission", f"Failed to send mission count: {exc}")
+
+        deadline = time.monotonic() + self._ack_timeout_s * max(3, len(waypoints) + 2)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return CommandResult(
+                    False,
+                    "upload_mission",
+                    "Timed out during MAVLink mission handshake.",
+                )
+            try:
+                event_kind, value = self._mission_event_queue.get(timeout=remaining)
+            except queue.Empty:
+                return CommandResult(
+                    False,
+                    "upload_mission",
+                    "Timed out during MAVLink mission handshake.",
+                )
+
+            if event_kind == "REQUEST":
+                seq = value
+                if 0 <= seq < len(waypoints):
+                    wp = waypoints[seq]
+                    try:
+                        conn.mav.mission_item_int_send(
+                            conn.target_system,
+                            conn.target_component,
+                            seq,
+                            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                            0,
+                            1,
+                            0,
+                            0,
+                            0,
+                            0,
+                            int(round(wp.lat * 1e7)),
+                            int(round(wp.lon * 1e7)),
+                            float(wp.alt_m),
+                        )
+                    except Exception as exc:
+                        return CommandResult(
+                            False,
+                            "upload_mission",
+                            f"Failed to send waypoint {seq}: {exc}",
+                        )
+            elif event_kind == "ACK":
+                if value == mavutil.mavlink.MAV_MISSION_ACCEPTED:
+                    with self._lock:
+                        self._state.mission_total = len(waypoints)
+                        self._state.mission_current = 0
+                        self._state.timestamp_utc = utc_now_iso()
+                    return CommandResult(
+                        True,
+                        "upload_mission",
+                        f"Uploaded {len(waypoints)} waypoint(s) via MAVLink.",
+                    )
+                return CommandResult(
+                    False,
+                    "upload_mission",
+                    f"Vehicle rejected mission (MAV_MISSION_RESULT={value}).",
+                )
 
     def start_mission(self) -> CommandResult:
-        """Switch autopilot to AUTO mode and send MAV_CMD_MISSION_START."""
+        """Switch autopilot to AUTO mode, send MAV_CMD_MISSION_START, and wait for ACK."""
+        with self._lock:
+            has_mission = self._state.mission_total > 0
+
         conn, err = self._require_connection("start_mission")
         if err is not None:
             return err
-
-        with self._lock:
-            has_mission = self._state.mission_total > 0
         if not has_mission:
             return CommandResult(False, "start_mission", "Upload a mission before starting.")
 
-        try:
-            if hasattr(conn, "set_mode_apm"):
-                conn.set_mode_apm("AUTO")
-            conn.mav.command_long_send(
-                conn.target_system,
-                conn.target_component,
-                mavutil.mavlink.MAV_CMD_MISSION_START,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            )
-            return CommandResult(True, "start_mission", "AUTO mission start command sent.")
-        except Exception as exc:
-            return CommandResult(False, "start_mission", f"Failed to start mission: {exc}")
+        def _set_auto(c: Any) -> None:
+            if hasattr(c, "set_mode_apm"):
+                c.set_mode_apm("AUTO")
+
+        return self._send_command_and_wait(
+            "start_mission",
+            mavutil.mavlink.MAV_CMD_MISSION_START,
+            success_msg="AUTO mission started.",
+            pre_action=_set_auto,
+        )
 
     def clear_mission(self) -> CommandResult:
-        """Clear mission items on the autopilot."""
+        """Clear mission items on the autopilot and wait for MISSION_ACK."""
         conn, err = self._require_connection("clear_mission")
         if err is not None:
             return err
+
+        self._drain_queue(self._mission_event_queue)
         try:
             conn.mav.mission_clear_all_send(conn.target_system, conn.target_component)
-            with self._lock:
-                self._state.mission_total = 0
-                self._state.mission_current = 0
-                self._state.timestamp_utc = utc_now_iso()
-            return CommandResult(True, "clear_mission", "Mission cleared on MAVLink vehicle.")
         except Exception as exc:
-            return CommandResult(False, "clear_mission", f"Failed to clear mission: {exc}")
+            return CommandResult(False, "clear_mission", f"Failed to send clear mission: {exc}")
+
+        deadline = time.monotonic() + self._ack_timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return CommandResult(False, "clear_mission", "Timed out waiting for MISSION_ACK.")
+            try:
+                event_kind, value = self._mission_event_queue.get(timeout=remaining)
+            except queue.Empty:
+                return CommandResult(False, "clear_mission", "Timed out waiting for MISSION_ACK.")
+
+            if event_kind == "ACK":
+                if value == mavutil.mavlink.MAV_MISSION_ACCEPTED:
+                    with self._lock:
+                        self._state.mission_total = 0
+                        self._state.mission_current = 0
+                        self._state.timestamp_utc = utc_now_iso()
+                    return CommandResult(True, "clear_mission", "Mission cleared on MAVLink vehicle.")
+                return CommandResult(
+                    False,
+                    "clear_mission",
+                    f"Vehicle rejected mission clear (MAV_MISSION_RESULT={value}).",
+                )
 
     def handle_mavlink_message(self, msg: Any) -> None:
-        """Parse a single pymavlink message into TelemetryState."""
+        """Parse a single pymavlink message into TelemetryState or handshake queues."""
         if msg is None:
             return
 
         msg_type = msg.get_type()
         if not msg_type or msg_type == "BAD_DATA":
+            return
+
+        if msg_type == "COMMAND_ACK":
+            self._cmd_ack_queue.put_nowait((int(msg.command), int(msg.result)))
+            return
+        if msg_type in {"MISSION_REQUEST_INT", "MISSION_REQUEST"}:
+            self._mission_event_queue.put_nowait(("REQUEST", int(msg.seq)))
+            return
+        if msg_type == "MISSION_ACK":
+            self._mission_event_queue.put_nowait(("ACK", int(msg.type)))
             return
 
         with self._lock:
@@ -319,50 +390,68 @@ class MavlinkDroneAdapter(DroneAdapter):
             return None, CommandResult(False, command, "MAVLink drone is not connected.")
         return conn, None
 
-    def _send_arm_disarm(self, *, arm: bool) -> CommandResult:
-        command = "arm" if arm else "disarm"
-        conn, err = self._require_connection(command)
+    def _send_command_and_wait(
+        self,
+        command_name: str,
+        mav_cmd: int,
+        *,
+        params: tuple[float, float, float, float, float, float, float] = (0, 0, 0, 0, 0, 0, 0),
+        success_msg: str,
+        pre_action: Callable[[Any], None] | None = None,
+    ) -> CommandResult:
+        conn, err = self._require_connection(command_name)
         if err is not None:
             return err
-        try:
-            conn.mav.command_long_send(
-                conn.target_system,
-                conn.target_component,
-                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
-                0,
-                1 if arm else 0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            )
-            return CommandResult(True, command, f"{'Arm' if arm else 'Disarm'} command sent.")
-        except Exception as exc:
-            return CommandResult(False, command, f"Failed to send {command}: {exc}")
 
-    def _send_simple_command(self, command: str, mav_cmd: int, success_msg: str) -> CommandResult:
-        conn, err = self._require_connection(command)
-        if err is not None:
-            return err
+        self._drain_queue(self._cmd_ack_queue)
         try:
+            if pre_action is not None:
+                pre_action(conn)
             conn.mav.command_long_send(
                 conn.target_system,
                 conn.target_component,
                 mav_cmd,
                 0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
+                *params,
             )
-            return CommandResult(True, command, success_msg)
         except Exception as exc:
-            return CommandResult(False, command, f"Failed to send {command}: {exc}")
+            return CommandResult(False, command_name, f"Failed to send {command_name}: {exc}")
+
+        accepted, result_code = self._wait_command_ack(mav_cmd)
+        if accepted:
+            return CommandResult(True, command_name, success_msg)
+        if result_code is None:
+            return CommandResult(
+                False,
+                command_name,
+                f"Timed out waiting for {command_name} COMMAND_ACK.",
+            )
+        return CommandResult(
+            False,
+            command_name,
+            f"Vehicle rejected {command_name} (MAV_RESULT={result_code}).",
+        )
+
+    def _wait_command_ack(self, expected_cmd: int) -> tuple[bool, int | None]:
+        deadline = time.monotonic() + self._ack_timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False, None
+            try:
+                cmd_id, result = self._cmd_ack_queue.get(timeout=remaining)
+            except queue.Empty:
+                return False, None
+            if cmd_id == expected_cmd:
+                return result == mavutil.mavlink.MAV_RESULT_ACCEPTED, result
+
+    @staticmethod
+    def _drain_queue(q: queue.Queue[Any]) -> None:
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
 
     def _read_loop(self) -> None:
         while not self._stop_event.is_set():

@@ -188,7 +188,7 @@ def create_app(
         finally:
             manager.disconnect()
 
-    application = FastAPI(title="Mini GCS", version="0.1.0", lifespan=lifespan)
+    application = FastAPI(title="Mini GCS", version="0.2.0", lifespan=lifespan)
     application.state.gcs_manager = manager
 
     if resolved_web_dir.is_dir():

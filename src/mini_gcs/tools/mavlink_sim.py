@@ -175,7 +175,9 @@ class MavlinkUdpSimulator:
             seq = int(msg.seq)
             if 0 <= seq < self._pending_count:
                 self._pending_received += 1
-                if int(msg.command) == mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH:
+                if seq == 0:
+                    pass  # ArduPilot convention: seq 0 is Home location
+                elif int(msg.command) == mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH:
                     self._pending_rtl = True
                 else:
                     self._pending_items[seq] = Waypoint(
@@ -300,8 +302,7 @@ class MavlinkUdpSimulator:
                 state.gps_satellites,
             )
             if state.mission_total > 0:
-                seq = max(0, state.mission_current - 1) if state.mission_current > 0 else 0
-                conn.mav.mission_current_send(seq)
+                conn.mav.mission_current_send(state.mission_current)
         except OSError:
             pass
 

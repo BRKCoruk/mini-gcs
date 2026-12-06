@@ -107,7 +107,7 @@ def test_mavlink_commands_rejected_when_disconnected() -> None:
 def test_mavlink_mission_current_updates_state() -> None:
     adapter = MavlinkDroneAdapter()
     adapter._state.mission_total = 3
-    adapter.handle_mavlink_message(FakeMessage("MISSION_CURRENT", seq=1))
+    adapter.handle_mavlink_message(FakeMessage("MISSION_CURRENT", seq=2))
     assert adapter.get_telemetry().mission_current == 2
 
 

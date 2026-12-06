@@ -36,7 +36,13 @@ Sunucuyu başlatın:
 
 Ardından tarayıcıda `http://127.0.0.1:8000` adresini açın:
 - **Mock Simülatör (Kurulumsuz):** Kaynak olarak `Mock Simülatör` (`mock://local`) seçili iken **Bağlan -> ARM -> TAKEOFF -> LAND / RTL** akışını doğrudan deneyebilirsiniz.
-- **ArduPilot SITL / Pixhawk:** Kaynak olarak `MAVLink UDP/Serial` seçip adres kutusuna `udp:127.0.0.1:14550` (veya seri port) girerek bağlanabilirsiniz.
+- **ArduPilot SITL / Pixhawk:** Kaynak olarak `MAVLink UDP/Serial` seçip adres kutusuna `udp:127.0.0.1:14550` (veya `tcp:127.0.0.1:5760` / seri port) girerek bağlanabilirsiniz.
+- **Gerçek ArduPilot SITL (Windows WSL2 `Ubuntu-24.04`):**
+  1. Terminal 1 (ArduPilot Copter SITL):
+     ```powershell
+     wsl -d Ubuntu-24.04 -u root -- bash -lc "cd /opt/ardupilot-sitl && ./arducopter --wipe --model quad --defaults copter.parm --home 40.1281,32.9951,950,0 --serial0 tcp:0"
+     ```
+  2. Terminal 2 (Mini GCS): `.\.venv\Scripts\python.exe -m mini_gcs` -> Kaynak: `MAVLink UDP/Serial`, Adres: `tcp:127.0.0.1:5760` -> ~25-30 sn EKF/GPS kilidinden sonra **ARM -> TAKEOFF / Rota**.
 - **Yerel MAVLink UDP Testi (ArduPilot SITL olmadan):** Gerçek `COMMAND_ACK` ve rota el sıkışmasını iki terminalde test etmek için:
   1. Terminal 1: `.\.venv\Scripts\python.exe -m mini_gcs.tools.mavlink_sim` (Ubuntu: `.venv/bin/python -m mini_gcs.tools.mavlink_sim`)
   2. Terminal 2: `.\.venv\Scripts\python.exe -m mini_gcs` -> Tarayıcıda `MAVLink UDP/Serial` (`udp:127.0.0.1:14550`) seçip **Bağlan** butonuna basın.

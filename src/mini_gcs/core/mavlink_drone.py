@@ -74,6 +74,16 @@ class MavlinkDroneAdapter(DroneAdapter):
             self._last_heartbeat_monotonic = self._clock()
 
         self.handle_mavlink_message(heartbeat)
+        try:
+            conn.mav.request_data_stream_send(
+                conn.target_system,
+                conn.target_component,
+                mavutil.mavlink.MAV_DATA_STREAM_ALL,
+                4,
+                1,
+            )
+        except Exception:
+            pass
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._read_loop,
@@ -221,7 +231,11 @@ class MavlinkDroneAdapter(DroneAdapter):
         if err is not None:
             return err
 
-        total_items = len(waypoints) + (1 if rtl_on_complete else 0)
+        with self._lock:
+            home_lat = self._state.lat if self._state.lat != 0.0 else waypoints[0].lat
+            home_lon = self._state.lon if self._state.lon != 0.0 else waypoints[0].lon
+
+        total_items = 1 + len(waypoints) + (1 if rtl_on_complete else 0)
         self._drain_queue(self._mission_event_queue)
         try:
             conn.mav.mission_count_send(
@@ -252,13 +266,18 @@ class MavlinkDroneAdapter(DroneAdapter):
 
             if event_kind == "REQUEST":
                 seq = value
-                if 0 <= seq < len(waypoints):
-                    wp = waypoints[seq]
+                if seq == 0:
+                    mav_cmd = mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
+                    lat_int = int(round(home_lat * 1e7))
+                    lon_int = int(round(home_lon * 1e7))
+                    alt_m = 0.0
+                elif 1 <= seq <= len(waypoints):
+                    wp = waypoints[seq - 1]
                     mav_cmd = mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
                     lat_int = int(round(wp.lat * 1e7))
                     lon_int = int(round(wp.lon * 1e7))
                     alt_m = float(wp.alt_m)
-                elif rtl_on_complete and seq == len(waypoints):
+                elif rtl_on_complete and seq == len(waypoints) + 1:
                     mav_cmd = mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH
                     lat_int = 0
                     lon_int = 0
@@ -411,7 +430,9 @@ class MavlinkDroneAdapter(DroneAdapter):
                     self._state.gps_satellites = int(msg.satellites_visible)
             elif msg_type == "MISSION_CURRENT":
                 seq = int(msg.seq)
-                self._state.mission_current = seq + 1 if self._state.mission_total > 0 else seq
+                self._state.mission_current = (
+                    min(seq, self._state.mission_total) if self._state.mission_total > 0 else 0
+                )
             elif msg_type == "STATUSTEXT":
                 raw = getattr(msg, "text", "")
                 if isinstance(raw, bytes):

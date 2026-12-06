@@ -9,7 +9,7 @@ from typing import Any
 from pymavlink import mavutil
 
 from mini_gcs.core.adapter import DroneAdapter
-from mini_gcs.core.models import CommandResult, TelemetryState, utc_now_iso
+from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
 _MAX_TAKEOFF_ALT_M = 120.0
 
@@ -165,6 +165,108 @@ class MavlinkDroneAdapter(DroneAdapter):
             "RTL command sent.",
         )
 
+    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+        """Upload waypoints to the autopilot using MAVLink mission items."""
+        if not waypoints:
+            return CommandResult(
+                False,
+                "upload_mission",
+                "Mission must contain at least one waypoint.",
+            )
+        for wp in waypoints:
+            if wp.alt_m <= 0 or wp.alt_m > _MAX_TAKEOFF_ALT_M:
+                return CommandResult(
+                    False,
+                    "upload_mission",
+                    f"Waypoint altitude must be between 0 and {_MAX_TAKEOFF_ALT_M:g} m.",
+                )
+
+        conn, err = self._require_connection("upload_mission")
+        if err is not None:
+            return err
+
+        try:
+            conn.mav.mission_clear_all_send(conn.target_system, conn.target_component)
+            conn.mav.mission_count_send(
+                conn.target_system,
+                conn.target_component,
+                len(waypoints),
+            )
+            for seq, wp in enumerate(waypoints):
+                conn.mav.mission_item_int_send(
+                    conn.target_system,
+                    conn.target_component,
+                    seq,
+                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                    mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
+                    0,
+                    1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    int(round(wp.lat * 1e7)),
+                    int(round(wp.lon * 1e7)),
+                    float(wp.alt_m),
+                )
+            with self._lock:
+                self._state.mission_total = len(waypoints)
+                self._state.mission_current = 0
+                self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(
+                True,
+                "upload_mission",
+                f"Uploaded {len(waypoints)} waypoint(s) via MAVLink.",
+            )
+        except Exception as exc:
+            return CommandResult(False, "upload_mission", f"Failed to upload mission: {exc}")
+
+    def start_mission(self) -> CommandResult:
+        """Switch autopilot to AUTO mode and send MAV_CMD_MISSION_START."""
+        conn, err = self._require_connection("start_mission")
+        if err is not None:
+            return err
+
+        with self._lock:
+            has_mission = self._state.mission_total > 0
+        if not has_mission:
+            return CommandResult(False, "start_mission", "Upload a mission before starting.")
+
+        try:
+            if hasattr(conn, "set_mode_apm"):
+                conn.set_mode_apm("AUTO")
+            conn.mav.command_long_send(
+                conn.target_system,
+                conn.target_component,
+                mavutil.mavlink.MAV_CMD_MISSION_START,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            return CommandResult(True, "start_mission", "AUTO mission start command sent.")
+        except Exception as exc:
+            return CommandResult(False, "start_mission", f"Failed to start mission: {exc}")
+
+    def clear_mission(self) -> CommandResult:
+        """Clear mission items on the autopilot."""
+        conn, err = self._require_connection("clear_mission")
+        if err is not None:
+            return err
+        try:
+            conn.mav.mission_clear_all_send(conn.target_system, conn.target_component)
+            with self._lock:
+                self._state.mission_total = 0
+                self._state.mission_current = 0
+                self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(True, "clear_mission", "Mission cleared on MAVLink vehicle.")
+        except Exception as exc:
+            return CommandResult(False, "clear_mission", f"Failed to clear mission: {exc}")
+
     def handle_mavlink_message(self, msg: Any) -> None:
         """Parse a single pymavlink message into TelemetryState."""
         if msg is None:
@@ -201,6 +303,9 @@ class MavlinkDroneAdapter(DroneAdapter):
             elif msg_type == "GPS_RAW_INT":
                 if msg.satellites_visible != 255:
                     self._state.gps_satellites = int(msg.satellites_visible)
+            elif msg_type == "MISSION_CURRENT":
+                seq = int(msg.seq)
+                self._state.mission_current = seq + 1 if self._state.mission_total > 0 else seq
             else:
                 return
 

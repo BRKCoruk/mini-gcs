@@ -25,7 +25,21 @@ class TelemetryState:
     battery_pct: float = 0.0
     voltage_v: float = 0.0
     gps_satellites: int = 0
+    mission_current: int = 0
+    mission_total: int = 0
     timestamp_utc: str = field(default_factory=utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Waypoint:
+    """Single target waypoint for autonomous mission execution."""
+
+    lat: float
+    lon: float
+    alt_m: float = 10.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

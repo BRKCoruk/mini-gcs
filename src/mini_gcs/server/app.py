@@ -19,6 +19,7 @@ from mini_gcs.core import (
     MavlinkDroneAdapter,
     MockDroneAdapter,
     TelemetryState,
+    Waypoint,
 )
 
 
@@ -32,6 +33,16 @@ class CommandRequest(BaseModel):
     altitude_m: float = 10.0
 
 
+class WaypointPayload(BaseModel):
+    lat: float
+    lon: float
+    alt_m: float = 10.0
+
+
+class MissionUploadRequest(BaseModel):
+    waypoints: list[WaypointPayload]
+
+
 class GCSManager:
     """Coordinates active drone adapter lifecycle, commands, and flight logging."""
 
@@ -40,6 +51,7 @@ class GCSManager:
         self._adapter: DroneAdapter | None = None
         self._backend: str | None = None
         self._endpoint: str | None = None
+        self._mission: list[Waypoint] = []
         self._logger = FlightLogger(logs_dir)
 
     def connect(self, backend: Literal["mock", "mavlink"], endpoint: str) -> CommandResult:
@@ -62,6 +74,7 @@ class GCSManager:
             self._adapter = adapter
             self._backend = backend
             self._endpoint = endpoint
+            self._mission = []
             self._logger.start(prefix=backend)
             self._logger.log(adapter.get_telemetry())
 
@@ -74,6 +87,7 @@ class GCSManager:
             self._adapter = None
             self._backend = None
             self._endpoint = None
+            self._mission = []
             self._logger.stop()
 
         if adapter is None:
@@ -100,12 +114,45 @@ class GCSManager:
             return adapter.takeoff(altitude_m)
         return CommandResult(False, action, f"Unknown command: {action}")
 
+    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+        """Upload a waypoint list to the connected adapter."""
+        with self._lock:
+            adapter = self._adapter
+        if adapter is None:
+            return CommandResult(False, "upload_mission", "No drone is connected.")
+        result = adapter.upload_mission(waypoints)
+        if result.ok:
+            with self._lock:
+                self._mission = list(waypoints)
+        return result
+
+    def start_mission(self) -> CommandResult:
+        """Start autonomous execution of the uploaded mission."""
+        with self._lock:
+            adapter = self._adapter
+        if adapter is None:
+            return CommandResult(False, "start_mission", "No drone is connected.")
+        return adapter.start_mission()
+
+    def clear_mission(self) -> CommandResult:
+        """Clear the uploaded mission on the connected adapter."""
+        with self._lock:
+            adapter = self._adapter
+        if adapter is None:
+            return CommandResult(False, "clear_mission", "No drone is connected.")
+        result = adapter.clear_mission()
+        if result.ok:
+            with self._lock:
+                self._mission = []
+        return result
+
     def get_state(self, *, record: bool = False) -> dict[str, Any]:
         """Return connection metadata and latest telemetry, optionally logging to CSV."""
         with self._lock:
             adapter = self._adapter
             backend = self._backend
             endpoint = self._endpoint
+            mission = [wp.to_dict() for wp in self._mission]
             log_file = str(self._logger.current_path) if self._logger.current_path else None
 
             if adapter is None:
@@ -119,6 +166,7 @@ class GCSManager:
             "backend": backend,
             "endpoint": endpoint,
             "log_file": log_file,
+            "mission": mission,
             "telemetry": state.to_dict(),
         }
 
@@ -161,13 +209,15 @@ def create_app(
     def get_state() -> dict[str, Any]:
         return manager.get_state()
 
-    @application.post("/api/connect", response_model=None)
-    def connect(req: ConnectRequest) -> dict[str, Any] | JSONResponse:
-        result = manager.connect(req.backend, req.endpoint)
+    def _command_response(result: CommandResult) -> dict[str, Any] | JSONResponse:
         payload = result.to_dict()
         if not result.ok:
             return JSONResponse(status_code=400, content=payload)
         return payload
+
+    @application.post("/api/connect", response_model=None)
+    def connect(req: ConnectRequest) -> dict[str, Any] | JSONResponse:
+        return _command_response(manager.connect(req.backend, req.endpoint))
 
     @application.post("/api/disconnect")
     def disconnect() -> dict[str, Any]:
@@ -175,11 +225,20 @@ def create_app(
 
     @application.post("/api/command", response_model=None)
     def command(req: CommandRequest) -> dict[str, Any] | JSONResponse:
-        result = manager.execute_command(req.action, altitude_m=req.altitude_m)
-        payload = result.to_dict()
-        if not result.ok:
-            return JSONResponse(status_code=400, content=payload)
-        return payload
+        return _command_response(manager.execute_command(req.action, altitude_m=req.altitude_m))
+
+    @application.post("/api/mission/upload", response_model=None)
+    def upload_mission(req: MissionUploadRequest) -> dict[str, Any] | JSONResponse:
+        waypoints = [Waypoint(lat=wp.lat, lon=wp.lon, alt_m=wp.alt_m) for wp in req.waypoints]
+        return _command_response(manager.upload_mission(waypoints))
+
+    @application.post("/api/mission/start", response_model=None)
+    def start_mission() -> dict[str, Any] | JSONResponse:
+        return _command_response(manager.start_mission())
+
+    @application.post("/api/mission/clear", response_model=None)
+    def clear_mission() -> dict[str, Any] | JSONResponse:
+        return _command_response(manager.clear_mission())
 
     @application.websocket("/ws/telemetry")
     async def telemetry_ws(websocket: WebSocket) -> None:

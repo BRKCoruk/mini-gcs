@@ -12,6 +12,11 @@ const altitudeInput = document.getElementById("altitude-input");
 const eventLog = document.getElementById("event-log");
 const commandButtons = document.querySelectorAll("[data-action]");
 
+const btnMissionUpload = document.getElementById("btn-mission-upload");
+const btnMissionStart = document.getElementById("btn-mission-start");
+const btnMissionClear = document.getElementById("btn-mission-clear");
+const elMissionStatus = document.getElementById("val-mission");
+
 const elMode = document.getElementById("val-mode");
 const elArmed = document.getElementById("val-armed");
 const elAlt = document.getElementById("val-alt");
@@ -24,6 +29,9 @@ const elCoords = document.getElementById("val-coords");
 let map = null;
 let droneMarker = null;
 let flightTrack = null;
+let missionLine = null;
+let missionMarkers = [];
+let plannedWaypoints = [];
 let trackPoints = [];
 let hasCenteredOnDrone = false;
 let lastDroneCoords = null;
@@ -46,12 +54,47 @@ function appendLog(message, level = "info") {
 function buildDroneIcon(headingDeg) {
   return L.divIcon({
     className: "drone-icon-wrapper",
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-    html: `<svg width="30" height="30" viewBox="0 0 30 30" style="transform: rotate(${headingDeg}deg);">
-      <polygon points="15,2 26,25 15,20 4,25" fill="#38bdf8" stroke="#0f172a" stroke-width="2" />
+    iconSize: [38, 38],
+    iconAnchor: [19, 19],
+    html: `<svg width="38" height="38" viewBox="0 0 38 38" style="transform: rotate(${headingDeg}deg); filter: drop-shadow(0 2px 4px rgba(0,0,0,0.6));">
+      <line x1="8" y1="8" x2="30" y2="30" stroke="#94a3b8" stroke-width="2.6" stroke-linecap="round" />
+      <line x1="30" y1="8" x2="8" y2="30" stroke="#94a3b8" stroke-width="2.6" stroke-linecap="round" />
+      <circle cx="8" cy="8" r="5.5" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.6" />
+      <circle cx="30" cy="8" r="5.5" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.6" />
+      <circle cx="8" cy="30" r="5.5" fill="rgba(148,163,184,0.18)" stroke="#94a3b8" stroke-width="1.5" />
+      <circle cx="30" cy="30" r="5.5" fill="rgba(148,163,184,0.18)" stroke="#94a3b8" stroke-width="1.5" />
+      <rect x="15" y="13" width="8" height="12" rx="3" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8" />
+      <polygon points="19,5 23,13 15,13" fill="#fbbf24" stroke="#0f172a" stroke-width="1" />
     </svg>`,
   });
+}
+
+function buildWaypointIcon(index) {
+  return L.divIcon({
+    className: "wp-icon-wrapper",
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    html: `<div class="wp-marker">${index}</div>`,
+  });
+}
+
+function renderPlannedMission() {
+  if (!map || !missionLine) return;
+
+  missionMarkers.forEach((marker) => map.removeLayer(marker));
+  missionMarkers = [];
+
+  const latlngs = plannedWaypoints.map((wp, idx) => {
+    const marker = L.marker([wp.lat, wp.lon], {
+      icon: buildWaypointIcon(idx + 1),
+    })
+      .bindTooltip(`WP ${idx + 1} (${wp.alt_m} m)`)
+      .addTo(map);
+    missionMarkers.push(marker);
+    return [wp.lat, wp.lon];
+  });
+
+  missionLine.setLatLngs(latlngs);
 }
 
 function initMap() {
@@ -68,6 +111,24 @@ function initMap() {
 
   droneMarker = L.marker(DEFAULT_COORDS, { icon: buildDroneIcon(0) }).addTo(map);
   flightTrack = L.polyline([], { color: "#38bdf8", weight: 3, opacity: 0.85 }).addTo(map);
+  missionLine = L.polyline([], {
+    color: "#f59e0b",
+    weight: 2.5,
+    dashArray: "6, 8",
+    opacity: 0.9,
+  }).addTo(map);
+
+  map.on("click", (event) => {
+    const alt = Number(altitudeInput.value) || 10;
+    const wp = {
+      lat: Number(event.latlng.lat.toFixed(6)),
+      lon: Number(event.latlng.lng.toFixed(6)),
+      alt_m: alt,
+    };
+    plannedWaypoints.push(wp);
+    renderPlannedMission();
+    appendLog(`WP ${plannedWaypoints.length} eklendi (${wp.lat}, ${wp.lon}, ${wp.alt_m} m).`);
+  });
 }
 
 function updateMap(telemetry) {
@@ -108,6 +169,9 @@ function updateUI(payload) {
   commandButtons.forEach((btn) => {
     btn.disabled = !isConnected;
   });
+  btnMissionUpload.disabled = !isConnected;
+  btnMissionStart.disabled = !isConnected;
+  btnMissionClear.disabled = !isConnected && plannedWaypoints.length === 0;
 
   elMode.textContent = t.mode || "DISCONNECTED";
   elArmed.textContent = t.armed ? "ARMED" : "DISARMED";
@@ -117,6 +181,7 @@ function updateUI(payload) {
   elBattery.textContent = `${Number(t.battery_pct || 0).toFixed(0)}% (${Number(t.voltage_v || 0).toFixed(1)}V)`;
   elGps.textContent = String(t.gps_satellites ?? 0);
   elCoords.textContent = `${Number(t.lat || 0).toFixed(5)}, ${Number(t.lon || 0).toFixed(5)}`;
+  elMissionStatus.textContent = `${t.mission_current ?? 0} / ${t.mission_total ?? 0}`;
 
   updateMap(t);
 }
@@ -209,6 +274,46 @@ commandButtons.forEach((btn) => {
       appendLog(`${action.toUpperCase()} hatası: ${err}`, "err");
     }
   });
+});
+
+btnMissionUpload.addEventListener("click", async () => {
+  if (plannedWaypoints.length === 0) {
+    appendLog("Önce haritaya tıklayarak en az 1 rota noktası ekleyin.", "err");
+    return;
+  }
+
+  try {
+    const { data } = await postJSON("/api/mission/upload", {
+      waypoints: plannedWaypoints,
+    });
+    appendLog(`ROTA YÜKLE: ${data.message}`, data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Rota yükleme hatası: ${err}`, "err");
+  }
+});
+
+btnMissionStart.addEventListener("click", async () => {
+  try {
+    const { data } = await postJSON("/api/mission/start");
+    appendLog(`GÖREV BAŞLAT: ${data.message}`, data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Görev başlatma hatası: ${err}`, "err");
+  }
+});
+
+btnMissionClear.addEventListener("click", async () => {
+  plannedWaypoints = [];
+  renderPlannedMission();
+
+  try {
+    const { data } = await postJSON("/api/mission/clear");
+    appendLog(`ROTA TEMİZLE: ${data.message}`, data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog("Haritadaki rota noktaları temizlendi.");
+  }
 });
 
 btnCenter.addEventListener("click", () => {

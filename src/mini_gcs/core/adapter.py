@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from mini_gcs.core.models import CommandResult, TelemetryState
+from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint
 
 
 class DroneAdapter(ABC):
@@ -39,3 +39,15 @@ class DroneAdapter(ABC):
     @abstractmethod
     def rtl(self) -> CommandResult:
         """Command the drone to return to launch and land."""
+
+    @abstractmethod
+    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+        """Upload an ordered list of waypoints to the drone."""
+
+    @abstractmethod
+    def start_mission(self) -> CommandResult:
+        """Start executing the uploaded autonomous mission."""
+
+    @abstractmethod
+    def clear_mission(self) -> CommandResult:
+        """Clear any stored mission waypoints on the drone."""

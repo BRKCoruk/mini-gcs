@@ -1,4 +1,5 @@
 from mini_gcs.core.mock_drone import MockDroneAdapter
+from mini_gcs.core.models import Waypoint
 
 
 def test_disconnected_rejects_flight_commands() -> None:
@@ -80,3 +81,42 @@ def test_rtl_returns_home_and_lands() -> None:
     assert final_state.mode == "STABILIZE"
     assert abs(final_state.lat - 40.1281) < 1e-5
     assert abs(final_state.lon - 32.9951) < 1e-5
+
+
+def test_auto_mission_flies_waypoints_and_clears() -> None:
+    drone = MockDroneAdapter(auto_tick=False, home_lat=40.1281, home_lon=32.9951)
+    drone.connect()
+
+    # Empty mission rejected; armed required before start
+    assert not drone.upload_mission([]).ok
+    waypoints = [
+        Waypoint(lat=40.1283, lon=32.9951, alt_m=10.0),
+        Waypoint(lat=40.1283, lon=32.9954, alt_m=15.0),
+        Waypoint(lat=40.1281, lon=32.9954, alt_m=12.0),
+    ]
+    assert drone.upload_mission(waypoints).ok
+    assert drone.get_telemetry().mission_total == 3
+    assert not drone.start_mission().ok  # not armed yet
+
+    drone.arm()
+    assert drone.start_mission().ok
+    assert drone.get_telemetry().mode == "AUTO"
+    assert drone.get_telemetry().mission_current == 1
+
+    # Simulate flight through all 3 waypoints
+    for _ in range(80):
+        drone.step(0.5)
+        if drone.get_telemetry().mode == "LOITER":
+            break
+
+    done = drone.get_telemetry()
+    assert done.mode == "LOITER"
+    assert done.groundspeed_mps == 0.0
+    assert abs(done.lat - 40.1281) < 5e-4
+    assert abs(done.lon - 32.9954) < 5e-4
+    assert abs(done.alt_rel_m - 12.0) < 0.6
+
+    assert drone.clear_mission().ok
+    cleared = drone.get_telemetry()
+    assert cleared.mission_total == 0
+    assert cleared.mission_current == 0

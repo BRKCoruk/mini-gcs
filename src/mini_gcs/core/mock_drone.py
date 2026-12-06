@@ -6,13 +6,14 @@ import threading
 import time
 
 from mini_gcs.core.adapter import DroneAdapter
-from mini_gcs.core.models import CommandResult, TelemetryState, utc_now_iso
+from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
 _METERS_PER_DEG_LAT = 111_320.0
 _CLIMB_RATE_MPS = 2.5
 _DESCENT_RATE_MPS = 2.0
 _PATROL_RADIUS_M = 25.0
 _PATROL_SPEED_MPS = 5.0
+_MISSION_SPEED_MPS = 6.0
 _RTL_SPEED_MPS = 6.0
 _MAX_TAKEOFF_ALT_M = 120.0
 
@@ -42,6 +43,8 @@ class MockDroneAdapter(DroneAdapter):
         self._north_m = 0.0
         self._east_m = 0.0
         self._orbit_angle = 0.0
+        self._mission_waypoints: list[Waypoint] = []
+        self._mission_index = 0
 
     def connect(self, endpoint: str = "mock://local") -> CommandResult:
         """Connect to the simulated drone and optionally start background ticks."""
@@ -51,6 +54,8 @@ class MockDroneAdapter(DroneAdapter):
             self._east_m = 0.0
             self._orbit_angle = 0.0
             self._target_alt_m = 0.0
+            self._mission_waypoints = []
+            self._mission_index = 0
             self._state = TelemetryState(
                 connected=True,
                 armed=False,
@@ -81,10 +86,14 @@ class MockDroneAdapter(DroneAdapter):
         self._stop_background_loop()
         with self._lock:
             self._target_alt_m = 0.0
+            self._mission_waypoints = []
+            self._mission_index = 0
             self._state.connected = False
             self._state.armed = False
             self._state.mode = "DISCONNECTED"
             self._state.groundspeed_mps = 0.0
+            self._state.mission_current = 0
+            self._state.mission_total = 0
             self._state.timestamp_utc = utc_now_iso()
         return CommandResult(True, "disconnect", "Disconnected from mock drone.")
 
@@ -164,6 +173,77 @@ class MockDroneAdapter(DroneAdapter):
             self._state.timestamp_utc = utc_now_iso()
             return CommandResult(True, "rtl", "Returning to launch.")
 
+    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+        """Store a validated list of mission waypoints."""
+        with self._lock:
+            if err := self._require_connected("upload_mission"):
+                return err
+            if not waypoints:
+                return CommandResult(
+                    False,
+                    "upload_mission",
+                    "Mission must contain at least one waypoint.",
+                )
+            for wp in waypoints:
+                if wp.alt_m <= 0 or wp.alt_m > _MAX_TAKEOFF_ALT_M:
+                    return CommandResult(
+                        False,
+                        "upload_mission",
+                        f"Waypoint altitude must be between 0 and {_MAX_TAKEOFF_ALT_M:g} m.",
+                    )
+            self._mission_waypoints = list(waypoints)
+            self._mission_index = 0
+            self._state.mission_total = len(waypoints)
+            self._state.mission_current = 0
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(
+                True,
+                "upload_mission",
+                f"Uploaded {len(waypoints)} waypoint(s).",
+            )
+
+    def start_mission(self) -> CommandResult:
+        """Enter AUTO mode to fly the uploaded mission waypoints in sequence."""
+        with self._lock:
+            if err := self._require_connected("start_mission"):
+                return err
+            if not self._state.armed:
+                return CommandResult(
+                    False,
+                    "start_mission",
+                    "Arm motors before starting mission.",
+                )
+            if not self._mission_waypoints:
+                return CommandResult(
+                    False,
+                    "start_mission",
+                    "Upload a mission before starting.",
+                )
+            self._mission_index = 0
+            self._state.mode = "AUTO"
+            self._state.mission_current = 1
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(
+                True,
+                "start_mission",
+                f"Mission started ({len(self._mission_waypoints)} waypoints).",
+            )
+
+    def clear_mission(self) -> CommandResult:
+        """Clear stored mission waypoints and reset mission counters."""
+        with self._lock:
+            if err := self._require_connected("clear_mission"):
+                return err
+            self._mission_waypoints = []
+            self._mission_index = 0
+            self._state.mission_total = 0
+            self._state.mission_current = 0
+            if self._state.mode == "AUTO":
+                self._state.mode = "GUIDED"
+                self._state.groundspeed_mps = 0.0
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(True, "clear_mission", "Mission cleared.")
+
     def step(self, dt: float) -> None:
         """Advance the simulated drone physics deterministically by dt seconds."""
         if dt <= 0:
@@ -176,6 +256,8 @@ class MockDroneAdapter(DroneAdapter):
             mode = self._state.mode
             if mode == "GUIDED" and self._state.armed:
                 self._step_guided(dt)
+            elif mode == "AUTO" and self._state.armed:
+                self._step_auto(dt)
             elif mode == "LAND":
                 self._step_descend(dt)
             elif mode == "RTL":
@@ -184,7 +266,8 @@ class MockDroneAdapter(DroneAdapter):
                 self._state.groundspeed_mps = 0.0
 
             if self._state.armed and (
-                self._state.alt_rel_m > 0.05 or mode in {"GUIDED", "LAND", "RTL"}
+                self._state.alt_rel_m > 0.05
+                or mode in {"GUIDED", "AUTO", "LOITER", "LAND", "RTL"}
             ):
                 self._state.battery_pct = max(0.0, round(self._state.battery_pct - 0.15 * dt, 2))
                 self._state.voltage_v = round(14.0 + (self._state.battery_pct / 100.0) * 2.8, 2)
@@ -212,6 +295,43 @@ class MockDroneAdapter(DroneAdapter):
         goal_n = _PATROL_RADIUS_M * math.cos(self._orbit_angle)
         goal_e = _PATROL_RADIUS_M * math.sin(self._orbit_angle)
         self._move_toward(goal_n, goal_e, _PATROL_SPEED_MPS, dt)
+
+    def _step_auto(self, dt: float) -> None:
+        if not self._mission_waypoints or self._mission_index >= len(self._mission_waypoints):
+            self._state.mode = "LOITER"
+            self._state.groundspeed_mps = 0.0
+            return
+
+        wp = self._mission_waypoints[self._mission_index]
+        self._state.mission_current = self._mission_index + 1
+
+        cos_lat = max(0.1, math.cos(math.radians(self._home_lat)))
+        goal_n = (wp.lat - self._home_lat) * _METERS_PER_DEG_LAT
+        goal_e = (wp.lon - self._home_lon) * (_METERS_PER_DEG_LAT * cos_lat)
+
+        alt_diff = wp.alt_m - self._state.alt_rel_m
+        if abs(alt_diff) > 0.05:
+            rate = _CLIMB_RATE_MPS if alt_diff > 0 else _DESCENT_RATE_MPS
+            step_alt = math.copysign(min(abs(alt_diff), rate * dt), alt_diff)
+            self._state.alt_rel_m = round(self._state.alt_rel_m + step_alt, 3)
+        else:
+            self._state.alt_rel_m = round(wp.alt_m, 3)
+
+        if self._state.alt_rel_m < 2.0 and wp.alt_m >= 2.0:
+            self._state.groundspeed_mps = 0.0
+            return
+
+        self._move_toward(goal_n, goal_e, _MISSION_SPEED_MPS, dt)
+
+        horiz_dist = math.hypot(goal_n - self._north_m, goal_e - self._east_m)
+        vert_dist = abs(wp.alt_m - self._state.alt_rel_m)
+        if horiz_dist < 1.5 and vert_dist < 0.5:
+            self._mission_index += 1
+            if self._mission_index >= len(self._mission_waypoints):
+                self._state.mode = "LOITER"
+                self._state.groundspeed_mps = 0.0
+            else:
+                self._state.mission_current = self._mission_index + 1
 
     def _step_rtl(self, dt: float) -> None:
         dist = math.hypot(self._north_m, self._east_m)

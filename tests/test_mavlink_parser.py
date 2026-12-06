@@ -1,6 +1,7 @@
 from pymavlink import mavutil
 
 from mini_gcs.core.mavlink_drone import MavlinkDroneAdapter
+from mini_gcs.core.models import Waypoint
 
 
 class FakeMessage:
@@ -95,5 +96,15 @@ def test_mavlink_commands_rejected_when_disconnected() -> None:
         adapter.takeoff(10.0),
         adapter.land(),
         adapter.rtl(),
+        adapter.upload_mission([Waypoint(lat=40.1282, lon=32.9952, alt_m=10.0)]),
+        adapter.start_mission(),
+        adapter.clear_mission(),
     ):
         assert not result.ok
+
+
+def test_mavlink_mission_current_updates_state() -> None:
+    adapter = MavlinkDroneAdapter()
+    adapter._state.mission_total = 3
+    adapter.handle_mavlink_message(FakeMessage("MISSION_CURRENT", seq=1))
+    assert adapter.get_telemetry().mission_current == 2

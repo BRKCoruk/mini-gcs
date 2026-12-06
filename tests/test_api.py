@@ -75,3 +75,36 @@ def test_web_dashboard_and_static_assets_served(tmp_path: Path) -> None:
         assert css.status_code == 200
         assert "#map" in css.text
 
+
+def test_mission_api_upload_start_and_clear(tmp_path: Path) -> None:
+    app = create_app(logs_dir=tmp_path)
+
+    with TestClient(app) as client:
+        assert client.post("/api/connect", json={"backend": "mock", "endpoint": "mock://wp"}).status_code == 200
+        assert client.post("/api/command", json={"action": "arm"}).status_code == 200
+
+        upload = client.post(
+            "/api/mission/upload",
+            json={
+                "waypoints": [
+                    {"lat": 40.1283, "lon": 32.9952, "alt_m": 12.0},
+                    {"lat": 40.1285, "lon": 32.9955, "alt_m": 15.0},
+                ]
+            },
+        )
+        assert upload.status_code == 200
+        assert upload.json()["ok"] is True
+
+        start = client.post("/api/mission/start")
+        assert start.status_code == 200
+        assert start.json()["ok"] is True
+
+        state = client.get("/api/state").json()
+        assert state["telemetry"]["mode"] == "AUTO"
+        assert state["telemetry"]["mission_total"] == 2
+        assert len(state["mission"]) == 2
+
+        clear = client.post("/api/mission/clear")
+        assert clear.status_code == 200
+        assert client.get("/api/state").json()["telemetry"]["mission_total"] == 0
+

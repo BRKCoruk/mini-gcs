@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import copy
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from pymavlink import mavutil
+
+from mini_gcs.core.adapter import DroneAdapter
+from mini_gcs.core.models import CommandResult, TelemetryState, utc_now_iso
+
+_MAX_TAKEOFF_ALT_M = 120.0
+
+
+class MavlinkDroneAdapter(DroneAdapter):
+    """MAVLink drone adapter for ArduPilot SITL, Pixhawk, and compatible autopilots."""
+
+    def __init__(
+        self,
+        *,
+        heartbeat_timeout_s: float = 3.0,
+        connect_timeout_s: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._heartbeat_timeout_s = heartbeat_timeout_s
+        self._connect_timeout_s = connect_timeout_s
+        self._clock = clock
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._conn: Any = None
+        self._state = TelemetryState()
+        self._last_heartbeat_monotonic: float | None = None
+
+    def connect(self, endpoint: str = "udp:127.0.0.1:14550") -> CommandResult:
+        """Open a MAVLink connection, wait for initial heartbeat, and start listening."""
+        self.disconnect()
+        try:
+            conn = mavutil.mavlink_connection(endpoint)
+            heartbeat = conn.wait_heartbeat(timeout=self._connect_timeout_s)
+        except Exception as exc:
+            return CommandResult(False, "connect", f"MAVLink connection failed: {exc}")
+
+        if heartbeat is None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return CommandResult(
+                False,
+                "connect",
+                f"No heartbeat received from {endpoint} within {self._connect_timeout_s:g}s.",
+            )
+
+        with self._lock:
+            self._conn = conn
+            self._state = TelemetryState(connected=True, mode="UNKNOWN")
+            self._last_heartbeat_monotonic = self._clock()
+
+        self.handle_mavlink_message(heartbeat)
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._read_loop,
+            name="mavlink-reader",
+            daemon=True,
+        )
+        self._thread.start()
+        return CommandResult(True, "connect", f"Connected to MAVLink ({endpoint}).")
+
+    def disconnect(self) -> CommandResult:
+        """Stop background reader thread and close the MAVLink socket/port."""
+        self._stop_event.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+
+        with self._lock:
+            conn = self._conn
+            self._conn = None
+            self._last_heartbeat_monotonic = None
+            self._state.connected = False
+            self._state.armed = False
+            self._state.mode = "DISCONNECTED"
+            self._state.groundspeed_mps = 0.0
+            self._state.timestamp_utc = utc_now_iso()
+
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        return CommandResult(True, "disconnect", "Disconnected from MAVLink.")
+
+    def get_telemetry(self) -> TelemetryState:
+        """Return current telemetry snapshot, marking disconnected on heartbeat timeout."""
+        with self._lock:
+            snapshot = copy.copy(self._state)
+            if (
+                snapshot.connected
+                and self._last_heartbeat_monotonic is not None
+                and (self._clock() - self._last_heartbeat_monotonic) > self._heartbeat_timeout_s
+            ):
+                snapshot.connected = False
+            return snapshot
+
+    def arm(self) -> CommandResult:
+        """Send MAVLink arm command."""
+        return self._send_arm_disarm(arm=True)
+
+    def disarm(self) -> CommandResult:
+        """Send MAVLink disarm command."""
+        return self._send_arm_disarm(arm=False)
+
+    def takeoff(self, altitude_m: float) -> CommandResult:
+        """Switch to GUIDED mode and send MAV_CMD_NAV_TAKEOFF."""
+        if altitude_m <= 0 or altitude_m > _MAX_TAKEOFF_ALT_M:
+            return CommandResult(
+                False,
+                "takeoff",
+                f"Altitude must be between 0 and {_MAX_TAKEOFF_ALT_M:g} m.",
+            )
+
+        conn, err = self._require_connection("takeoff")
+        if err is not None:
+            return err
+
+        try:
+            if hasattr(conn, "set_mode_apm"):
+                conn.set_mode_apm("GUIDED")
+            conn.mav.command_long_send(
+                conn.target_system,
+                conn.target_component,
+                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                float(altitude_m),
+            )
+            return CommandResult(True, "takeoff", f"Takeoff command sent ({altitude_m:.1f} m).")
+        except Exception as exc:
+            return CommandResult(False, "takeoff", f"Failed to send takeoff: {exc}")
+
+    def land(self) -> CommandResult:
+        """Send MAV_CMD_NAV_LAND command."""
+        return self._send_simple_command(
+            "land",
+            mavutil.mavlink.MAV_CMD_NAV_LAND,
+            "Land command sent.",
+        )
+
+    def rtl(self) -> CommandResult:
+        """Send MAV_CMD_NAV_RETURN_TO_LAUNCH command."""
+        return self._send_simple_command(
+            "rtl",
+            mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
+            "RTL command sent.",
+        )
+
+    def handle_mavlink_message(self, msg: Any) -> None:
+        """Parse a single pymavlink message into TelemetryState."""
+        if msg is None:
+            return
+
+        msg_type = msg.get_type()
+        if not msg_type or msg_type == "BAD_DATA":
+            return
+
+        with self._lock:
+            if msg_type == "HEARTBEAT":
+                if getattr(msg, "type", None) == mavutil.mavlink.MAV_TYPE_GCS:
+                    return
+                self._state.connected = True
+                self._state.armed = bool(
+                    msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                )
+                self._state.mode = mavutil.mode_string_v10(msg)
+                self._last_heartbeat_monotonic = self._clock()
+            elif msg_type == "GLOBAL_POSITION_INT":
+                self._state.lat = round(msg.lat / 1e7, 7)
+                self._state.lon = round(msg.lon / 1e7, 7)
+                self._state.alt_rel_m = round(msg.relative_alt / 1000.0, 3)
+                if getattr(msg, "hdg", 65535) != 65535:
+                    self._state.heading_deg = round(msg.hdg / 100.0, 1)
+            elif msg_type == "VFR_HUD":
+                self._state.groundspeed_mps = round(float(msg.groundspeed), 2)
+                self._state.heading_deg = round(float(msg.heading), 1)
+            elif msg_type == "SYS_STATUS":
+                if msg.voltage_battery != 65535:
+                    self._state.voltage_v = round(msg.voltage_battery / 1000.0, 2)
+                if msg.battery_remaining >= 0:
+                    self._state.battery_pct = float(msg.battery_remaining)
+            elif msg_type == "GPS_RAW_INT":
+                if msg.satellites_visible != 255:
+                    self._state.gps_satellites = int(msg.satellites_visible)
+            else:
+                return
+
+            self._state.timestamp_utc = utc_now_iso()
+
+    def _require_connection(self, command: str) -> tuple[Any, CommandResult | None]:
+        snapshot = self.get_telemetry()
+        with self._lock:
+            conn = self._conn
+        if not snapshot.connected or conn is None:
+            return None, CommandResult(False, command, "MAVLink drone is not connected.")
+        return conn, None
+
+    def _send_arm_disarm(self, *, arm: bool) -> CommandResult:
+        command = "arm" if arm else "disarm"
+        conn, err = self._require_connection(command)
+        if err is not None:
+            return err
+        try:
+            conn.mav.command_long_send(
+                conn.target_system,
+                conn.target_component,
+                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+                0,
+                1 if arm else 0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            return CommandResult(True, command, f"{'Arm' if arm else 'Disarm'} command sent.")
+        except Exception as exc:
+            return CommandResult(False, command, f"Failed to send {command}: {exc}")
+
+    def _send_simple_command(self, command: str, mav_cmd: int, success_msg: str) -> CommandResult:
+        conn, err = self._require_connection(command)
+        if err is not None:
+            return err
+        try:
+            conn.mav.command_long_send(
+                conn.target_system,
+                conn.target_component,
+                mav_cmd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+            return CommandResult(True, command, success_msg)
+        except Exception as exc:
+            return CommandResult(False, command, f"Failed to send {command}: {exc}")
+
+    def _read_loop(self) -> None:
+        while not self._stop_event.is_set():
+            with self._lock:
+                conn = self._conn
+            if conn is None:
+                break
+            try:
+                msg = conn.recv_match(blocking=True, timeout=0.5)
+            except Exception:
+                time.sleep(0.1)
+                continue
+            if msg is not None:
+                self.handle_mavlink_message(msg)

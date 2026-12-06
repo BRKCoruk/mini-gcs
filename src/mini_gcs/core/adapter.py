@@ -41,6 +41,10 @@ class DroneAdapter(ABC):
         """Command the drone to return to launch and land."""
 
     @abstractmethod
+    def set_speed(self, speed_mps: float) -> CommandResult:
+        """Set target groundspeed in meters per second."""
+
+    @abstractmethod
     def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
         """Upload an ordered list of waypoints to the drone."""
 

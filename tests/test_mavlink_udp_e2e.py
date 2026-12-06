@@ -44,6 +44,10 @@ def test_mavlink_udp_end_to_end_handshake_and_mission() -> None:
         assert adapter.arm().ok
         assert _wait_until(lambda: adapter.get_telemetry().armed is True)
 
+        # Speed command via real MAV_CMD_DO_CHANGE_SPEED + COMMAND_ACK
+        speed_res = adapter.set_speed(9.5)
+        assert speed_res.ok, speed_res.message
+
         # Mission handshake: MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK
         waypoints = [
             Waypoint(lat=40.1283, lon=32.9951, alt_m=10.0),

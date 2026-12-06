@@ -29,8 +29,9 @@ class ConnectRequest(BaseModel):
 
 
 class CommandRequest(BaseModel):
-    action: Literal["arm", "disarm", "takeoff", "land", "rtl"]
+    action: Literal["arm", "disarm", "takeoff", "land", "rtl", "set_speed"]
     altitude_m: float = 10.0
+    speed_mps: float = 6.0
 
 
 class WaypointPayload(BaseModel):
@@ -94,7 +95,12 @@ class GCSManager:
             return CommandResult(True, "disconnect", "Already disconnected.")
         return adapter.disconnect()
 
-    def execute_command(self, action: str, altitude_m: float = 10.0) -> CommandResult:
+    def execute_command(
+        self,
+        action: str,
+        altitude_m: float = 10.0,
+        speed_mps: float = 6.0,
+    ) -> CommandResult:
         """Forward a flight command to the currently connected adapter."""
         with self._lock:
             adapter = self._adapter
@@ -112,6 +118,8 @@ class GCSManager:
             return simple_actions[action]()
         if action == "takeoff":
             return adapter.takeoff(altitude_m)
+        if action == "set_speed":
+            return adapter.set_speed(speed_mps)
         return CommandResult(False, action, f"Unknown command: {action}")
 
     def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
@@ -225,7 +233,13 @@ def create_app(
 
     @application.post("/api/command", response_model=None)
     def command(req: CommandRequest) -> dict[str, Any] | JSONResponse:
-        return _command_response(manager.execute_command(req.action, altitude_m=req.altitude_m))
+        return _command_response(
+            manager.execute_command(
+                req.action,
+                altitude_m=req.altitude_m,
+                speed_mps=req.speed_mps,
+            )
+        )
 
     @application.post("/api/mission/upload", response_model=None)
     def upload_mission(req: MissionUploadRequest) -> dict[str, Any] | JSONResponse:

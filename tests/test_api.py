@@ -108,3 +108,19 @@ def test_mission_api_upload_start_and_clear(tmp_path: Path) -> None:
         assert clear.status_code == 200
         assert client.get("/api/state").json()["telemetry"]["mission_total"] == 0
 
+
+def test_speed_command_api_validation_and_execution(tmp_path: Path) -> None:
+    app = create_app(logs_dir=tmp_path)
+
+    with TestClient(app) as client:
+        assert client.post("/api/connect", json={"backend": "mock", "endpoint": "mock://spd"}).status_code == 200
+
+        ok_resp = client.post("/api/command", json={"action": "set_speed", "speed_mps": 9.0})
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["ok"] is True
+
+        bad_resp = client.post("/api/command", json={"action": "set_speed", "speed_mps": 50.0})
+        assert bad_resp.status_code == 400
+        assert bad_resp.json()["ok"] is False
+
+

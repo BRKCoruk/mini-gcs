@@ -96,6 +96,7 @@ def test_mavlink_commands_rejected_when_disconnected() -> None:
         adapter.takeoff(10.0),
         adapter.land(),
         adapter.rtl(),
+        adapter.set_speed(8.0),
         adapter.upload_mission([Waypoint(lat=40.1282, lon=32.9952, alt_m=10.0)]),
         adapter.start_mission(),
         adapter.clear_mission(),

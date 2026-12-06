@@ -99,8 +99,22 @@ input[type="number"] {
   width: 185px;
 }
 
-#altitude-input {
+#altitude-input,
+#speed-input {
   width: 90px;
+}
+
+.speed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.speed-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .btn {

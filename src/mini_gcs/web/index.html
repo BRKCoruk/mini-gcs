@@ -92,6 +92,13 @@
           <label class="field-label" for="altitude-input">Hedef İrtifa (m)</label>
           <input id="altitude-input" type="number" min="1" max="120" step="1" value="10" />
         </div>
+        <div class="speed-row">
+          <label class="field-label" for="speed-input">Hedef Hız (m/s)</label>
+          <div class="speed-controls">
+            <input id="speed-input" type="number" min="1" max="25" step="0.5" value="6" />
+            <button id="btn-set-speed" class="btn btn-small btn-primary" data-action="set_speed" type="button">Hızı Ayarla</button>
+          </div>
+        </div>
         <div class="command-grid">
           <button class="btn btn-warn" data-action="arm" type="button">ARM</button>
           <button class="btn btn-secondary" data-action="disarm" type="button">DISARM</button>

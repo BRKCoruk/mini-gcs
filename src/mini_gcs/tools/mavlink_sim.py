@@ -206,6 +206,8 @@ class MavlinkUdpSimulator:
             return self._drone.rtl()
         if cmd == mavutil.mavlink.MAV_CMD_MISSION_START:
             return self._drone.start_mission()
+        if cmd == mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED:
+            return self._drone.set_speed(float(msg.param2))
         return CommandResult(False, f"cmd_{cmd}", "Unsupported MAVLink command.")
 
     def _send_telemetry(self, state: TelemetryState) -> None:

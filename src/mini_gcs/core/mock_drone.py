@@ -12,9 +12,9 @@ _METERS_PER_DEG_LAT = 111_320.0
 _CLIMB_RATE_MPS = 2.5
 _DESCENT_RATE_MPS = 2.0
 _PATROL_RADIUS_M = 25.0
-_PATROL_SPEED_MPS = 5.0
-_MISSION_SPEED_MPS = 6.0
-_RTL_SPEED_MPS = 6.0
+_DEFAULT_CRUISE_SPEED_MPS = 6.0
+_MIN_SPEED_MPS = 1.0
+_MAX_SPEED_MPS = 25.0
 _MAX_TAKEOFF_ALT_M = 120.0
 
 
@@ -45,6 +45,7 @@ class MockDroneAdapter(DroneAdapter):
         self._orbit_angle = 0.0
         self._mission_waypoints: list[Waypoint] = []
         self._mission_index = 0
+        self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
 
     def connect(self, endpoint: str = "mock://local") -> CommandResult:
         """Connect to the simulated drone and optionally start background ticks."""
@@ -56,6 +57,7 @@ class MockDroneAdapter(DroneAdapter):
             self._target_alt_m = 0.0
             self._mission_waypoints = []
             self._mission_index = 0
+            self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
             self._state = TelemetryState(
                 connected=True,
                 armed=False,
@@ -172,6 +174,25 @@ class MockDroneAdapter(DroneAdapter):
             self._state.mode = "RTL"
             self._state.timestamp_utc = utc_now_iso()
             return CommandResult(True, "rtl", "Returning to launch.")
+
+    def set_speed(self, speed_mps: float) -> CommandResult:
+        """Set target horizontal cruise speed in meters per second."""
+        with self._lock:
+            if err := self._require_connected("set_speed"):
+                return err
+            if speed_mps < _MIN_SPEED_MPS or speed_mps > _MAX_SPEED_MPS:
+                return CommandResult(
+                    False,
+                    "set_speed",
+                    f"Speed must be between {_MIN_SPEED_MPS:g} and {_MAX_SPEED_MPS:g} m/s.",
+                )
+            self._cruise_speed_mps = round(float(speed_mps), 2)
+            self._state.timestamp_utc = utc_now_iso()
+            return CommandResult(
+                True,
+                "set_speed",
+                f"Target speed set to {self._cruise_speed_mps:.1f} m/s.",
+            )
 
     def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
         """Store a validated list of mission waypoints."""
@@ -290,11 +311,11 @@ class MockDroneAdapter(DroneAdapter):
             return
 
         self._state.alt_rel_m = round(self._target_alt_m, 3)
-        omega = _PATROL_SPEED_MPS / _PATROL_RADIUS_M
+        omega = self._cruise_speed_mps / _PATROL_RADIUS_M
         self._orbit_angle = (self._orbit_angle + omega * dt) % (2.0 * math.pi)
         goal_n = _PATROL_RADIUS_M * math.cos(self._orbit_angle)
         goal_e = _PATROL_RADIUS_M * math.sin(self._orbit_angle)
-        self._move_toward(goal_n, goal_e, _PATROL_SPEED_MPS, dt)
+        self._move_toward(goal_n, goal_e, self._cruise_speed_mps, dt)
 
     def _step_auto(self, dt: float) -> None:
         if not self._mission_waypoints or self._mission_index >= len(self._mission_waypoints):
@@ -321,7 +342,7 @@ class MockDroneAdapter(DroneAdapter):
             self._state.groundspeed_mps = 0.0
             return
 
-        self._move_toward(goal_n, goal_e, _MISSION_SPEED_MPS, dt)
+        self._move_toward(goal_n, goal_e, self._cruise_speed_mps, dt)
 
         horiz_dist = math.hypot(goal_n - self._north_m, goal_e - self._east_m)
         vert_dist = abs(wp.alt_m - self._state.alt_rel_m)
@@ -336,7 +357,7 @@ class MockDroneAdapter(DroneAdapter):
     def _step_rtl(self, dt: float) -> None:
         dist = math.hypot(self._north_m, self._east_m)
         if dist > 1.0:
-            self._move_toward(0.0, 0.0, _RTL_SPEED_MPS, dt)
+            self._move_toward(0.0, 0.0, self._cruise_speed_mps, dt)
             return
 
         self._north_m = 0.0

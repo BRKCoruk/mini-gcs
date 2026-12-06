@@ -15,6 +15,8 @@ from mini_gcs.core.adapter import DroneAdapter
 from mini_gcs.core.models import CommandResult, TelemetryState, Waypoint, utc_now_iso
 
 _MAX_TAKEOFF_ALT_M = 120.0
+_MIN_SPEED_MPS = 1.0
+_MAX_SPEED_MPS = 25.0
 
 
 class MavlinkDroneAdapter(DroneAdapter):
@@ -177,6 +179,21 @@ class MavlinkDroneAdapter(DroneAdapter):
             "rtl",
             mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH,
             success_msg="RTL command accepted.",
+        )
+
+    def set_speed(self, speed_mps: float) -> CommandResult:
+        """Send MAV_CMD_DO_CHANGE_SPEED command and wait for COMMAND_ACK."""
+        if speed_mps < _MIN_SPEED_MPS or speed_mps > _MAX_SPEED_MPS:
+            return CommandResult(
+                False,
+                "set_speed",
+                f"Speed must be between {_MIN_SPEED_MPS:g} and {_MAX_SPEED_MPS:g} m/s.",
+            )
+        return self._send_command_and_wait(
+            "set_speed",
+            mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+            params=(1, float(speed_mps), -1, 0, 0, 0, 0),
+            success_msg=f"Target speed set to {speed_mps:.1f} m/s.",
         )
 
     def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:

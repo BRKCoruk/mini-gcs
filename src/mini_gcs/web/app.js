@@ -9,6 +9,7 @@ const btnClearTrack = document.getElementById("btn-clear-track");
 const connBadge = document.getElementById("conn-badge");
 const brandDot = document.getElementById("brand-dot");
 const altitudeInput = document.getElementById("altitude-input");
+const speedInput = document.getElementById("speed-input");
 const eventLog = document.getElementById("event-log");
 const commandButtons = document.querySelectorAll("[data-action]");
 
@@ -262,11 +263,13 @@ commandButtons.forEach((btn) => {
   btn.addEventListener("click", async () => {
     const action = btn.dataset.action;
     const altitude = Number(altitudeInput.value) || 10;
+    const speed = Number(speedInput.value) || 6;
 
     try {
       const { data } = await postJSON("/api/command", {
         action,
         altitude_m: altitude,
+        speed_mps: speed,
       });
       appendLog(`${action.toUpperCase()}: ${data.message}`, data.ok ? "ok" : "err");
       await refreshState();

@@ -120,3 +120,20 @@ def test_auto_mission_flies_waypoints_and_clears() -> None:
     cleared = drone.get_telemetry()
     assert cleared.mission_total == 0
     assert cleared.mission_current == 0
+
+
+def test_set_speed_updates_flight_groundspeed() -> None:
+    drone = MockDroneAdapter(auto_tick=False)
+    drone.connect()
+
+    assert not drone.set_speed(0.5).ok
+    assert not drone.set_speed(30.0).ok
+    assert drone.set_speed(10.0).ok
+
+    drone.arm()
+    drone.takeoff(5.0)
+    for _ in range(10):
+        drone.step(0.5)
+
+    assert drone.get_telemetry().groundspeed_mps == 10.0
+

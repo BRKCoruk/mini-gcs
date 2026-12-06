@@ -44,6 +44,8 @@ class MavlinkUdpSimulator:
         self._start_monotonic = time.monotonic()
 
         self._pending_count = 0
+        self._pending_received = 0
+        self._pending_rtl = False
         self._pending_items: dict[int, Waypoint] = {}
 
     def start(self) -> None:
@@ -133,6 +135,8 @@ class MavlinkUdpSimulator:
         if msg_type == "MISSION_CLEAR_ALL":
             res = self._drone.clear_mission()
             self._pending_count = 0
+            self._pending_received = 0
+            self._pending_rtl = False
             self._pending_items = {}
             ack = (
                 mavutil.mavlink.MAV_MISSION_ACCEPTED
@@ -158,6 +162,8 @@ class MavlinkUdpSimulator:
                     pass
                 return
             self._pending_count = count
+            self._pending_received = 0
+            self._pending_rtl = False
             self._pending_items = {}
             try:
                 conn.mav.mission_request_int_send(msg.get_srcSystem(), msg.get_srcComponent(), 0)
@@ -168,13 +174,17 @@ class MavlinkUdpSimulator:
         if msg_type == "MISSION_ITEM_INT" and self._pending_count > 0:
             seq = int(msg.seq)
             if 0 <= seq < self._pending_count:
-                self._pending_items[seq] = Waypoint(
-                    lat=round(msg.x / 1e7, 7),
-                    lon=round(msg.y / 1e7, 7),
-                    alt_m=float(msg.z),
-                )
-            if len(self._pending_items) < self._pending_count:
-                next_seq = len(self._pending_items)
+                self._pending_received += 1
+                if int(msg.command) == mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH:
+                    self._pending_rtl = True
+                else:
+                    self._pending_items[seq] = Waypoint(
+                        lat=round(msg.x / 1e7, 7),
+                        lon=round(msg.y / 1e7, 7),
+                        alt_m=float(msg.z),
+                    )
+            if self._pending_received < self._pending_count:
+                next_seq = self._pending_received
                 try:
                     conn.mav.mission_request_int_send(
                         msg.get_srcSystem(),
@@ -184,10 +194,13 @@ class MavlinkUdpSimulator:
                 except OSError:
                     pass
             else:
-                ordered = [self._pending_items[i] for i in range(self._pending_count)]
+                ordered = [self._pending_items[i] for i in sorted(self._pending_items)]
+                rtl_flag = self._pending_rtl
                 self._pending_count = 0
+                self._pending_received = 0
+                self._pending_rtl = False
                 self._pending_items = {}
-                res = self._drone.upload_mission(ordered)
+                res = self._drone.upload_mission(ordered, rtl_on_complete=rtl_flag)
                 ack = (
                     mavutil.mavlink.MAV_MISSION_ACCEPTED
                     if res.ok

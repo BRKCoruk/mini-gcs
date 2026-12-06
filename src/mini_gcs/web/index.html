@@ -35,6 +35,8 @@
     </div>
   </header>
 
+  <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
+
   <main class="workspace">
     <section class="map-panel">
       <div class="map-toolbar">
@@ -114,10 +116,15 @@
           <span class="mission-status" id="val-mission">0 / 0</span>
         </div>
         <p class="hint-text">Haritaya tıklayarak hedef noktaları (1, 2, 3...) ekleyin.</p>
+        <label class="checkbox-row">
+          <input id="chk-rtl-complete" type="checkbox" />
+          <span>Görev bitince otomatik eve dön (RTL)</span>
+        </label>
         <div class="mission-grid">
           <button id="btn-mission-upload" class="btn btn-primary" type="button">Rotayı Yükle</button>
           <button id="btn-mission-start" class="btn btn-success" type="button">Görevi Başlat</button>
-          <button id="btn-mission-clear" class="btn btn-secondary btn-wide" type="button">Rotayı Temizle</button>
+          <button id="btn-mission-undo" class="btn btn-secondary" type="button">Son Noktayı Geri Al</button>
+          <button id="btn-mission-clear" class="btn btn-secondary" type="button">Rotayı Temizle</button>
         </div>
       </section>
 

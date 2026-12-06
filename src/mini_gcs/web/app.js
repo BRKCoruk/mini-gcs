@@ -15,7 +15,10 @@ const commandButtons = document.querySelectorAll("[data-action]");
 
 const btnMissionUpload = document.getElementById("btn-mission-upload");
 const btnMissionStart = document.getElementById("btn-mission-start");
+const btnMissionUndo = document.getElementById("btn-mission-undo");
 const btnMissionClear = document.getElementById("btn-mission-clear");
+const chkRtlComplete = document.getElementById("chk-rtl-complete");
+const alertBanner = document.getElementById("alert-banner");
 const elMissionStatus = document.getElementById("val-mission");
 
 const elMode = document.getElementById("val-mode");
@@ -37,6 +40,8 @@ let trackPoints = [];
 let hasCenteredOnDrone = false;
 let lastDroneCoords = null;
 let lastSeenStatusText = "";
+let wasConnected = false;
+let manualDisconnect = false;
 let ws = null;
 
 function appendLog(message, level = "info") {
@@ -129,6 +134,8 @@ function initMap() {
     };
     plannedWaypoints.push(wp);
     renderPlannedMission();
+    btnMissionUndo.disabled = false;
+    btnMissionClear.disabled = false;
     appendLog(`WP ${plannedWaypoints.length} eklendi (${wp.lat}, ${wp.lon}, ${wp.alt_m} m).`);
   });
 }
@@ -173,17 +180,58 @@ function updateUI(payload) {
   });
   btnMissionUpload.disabled = !isConnected;
   btnMissionStart.disabled = !isConnected;
+  btnMissionUndo.disabled = plannedWaypoints.length === 0;
   btnMissionClear.disabled = !isConnected && plannedWaypoints.length === 0;
+
+  if (isConnected) {
+    wasConnected = true;
+    manualDisconnect = false;
+  }
+
+  if (
+    Array.isArray(payload.mission) &&
+    payload.mission.length > 0 &&
+    plannedWaypoints.length === 0
+  ) {
+    plannedWaypoints = payload.mission.map((wp) => ({
+      lat: wp.lat,
+      lon: wp.lon,
+      alt_m: wp.alt_m,
+    }));
+    chkRtlComplete.checked = Boolean(payload.rtl_on_complete);
+    renderPlannedMission();
+    btnMissionUndo.disabled = false;
+    btnMissionClear.disabled = false;
+  }
 
   elMode.textContent = t.mode || "DISCONNECTED";
   elArmed.textContent = t.armed ? "ARMED" : "DISARMED";
   elAlt.textContent = `${Number(t.alt_rel_m || 0).toFixed(1)} m`;
   elSpeed.textContent = `${Number(t.groundspeed_mps || 0).toFixed(1)} m/s`;
   elHeading.textContent = `${Number(t.heading_deg || 0).toFixed(0)}°`;
-  elBattery.textContent = `${Number(t.battery_pct || 0).toFixed(0)}% (${Number(t.voltage_v || 0).toFixed(1)}V)`;
+  const batteryPct = Number(t.battery_pct || 0);
+  elBattery.textContent = `${batteryPct.toFixed(0)}% (${Number(t.voltage_v || 0).toFixed(1)}V)`;
+  const isLowBattery = isConnected && batteryPct > 0 && batteryPct <= 20;
+  elBattery.parentElement.classList.toggle("metric-danger", isLowBattery);
+
   elGps.textContent = String(t.gps_satellites ?? 0);
   elCoords.textContent = `${Number(t.lat || 0).toFixed(5)}, ${Number(t.lon || 0).toFixed(5)}`;
   elMissionStatus.textContent = `${t.mission_current ?? 0} / ${t.mission_total ?? 0}`;
+
+  const alerts = [];
+  if (wasConnected && !manualDisconnect && !isConnected) {
+    alerts.push("UYARI: Drone bağlantısı koptu!");
+  }
+  if (isLowBattery) {
+    alerts.push(`UYARI: Düşük pil (%${batteryPct.toFixed(0)}) — İniş veya RTL önerilir.`);
+  }
+  if (alerts.length > 0) {
+    alertBanner.textContent = alerts.join(" | ");
+    alertBanner.className = "alert-banner alert-danger";
+  } else {
+    alertBanner.textContent = "";
+    alertBanner.className = "alert-banner hidden";
+  }
 
   if (t.status_text && t.status_text !== lastSeenStatusText) {
     lastSeenStatusText = t.status_text;
@@ -265,10 +313,12 @@ btnConnect.addEventListener("click", async () => {
   const endpoint = endpointInput.value.trim() || "mock://local";
   hasCenteredOnDrone = false;
   lastSeenStatusText = "";
+  manualDisconnect = false;
 
   try {
     const { status, data } = await postJSON("/api/connect", { backend, endpoint });
     if (data && data.ok) {
+      wasConnected = true;
       trackPoints = [];
       if (flightTrack) {
         flightTrack.setLatLngs([]);
@@ -283,6 +333,8 @@ btnConnect.addEventListener("click", async () => {
 });
 
 btnDisconnect.addEventListener("click", async () => {
+  manualDisconnect = true;
+  wasConnected = false;
   try {
     const { status, data } = await postJSON("/api/disconnect");
     const msg = extractResponseMessage(data, status, "Bağlantı kesildi.");
@@ -323,6 +375,7 @@ btnMissionUpload.addEventListener("click", async () => {
   try {
     const { status, data } = await postJSON("/api/mission/upload", {
       waypoints: plannedWaypoints,
+      rtl_on_complete: chkRtlComplete.checked,
     });
     const msg = extractResponseMessage(data, status, "Rota yüklenemedi.");
     appendLog(`ROTA YÜKLE: ${msg}`, data && data.ok ? "ok" : "err");
@@ -343,9 +396,19 @@ btnMissionStart.addEventListener("click", async () => {
   }
 });
 
+btnMissionUndo.addEventListener("click", () => {
+  if (plannedWaypoints.length === 0) return;
+  plannedWaypoints.pop();
+  renderPlannedMission();
+  btnMissionUndo.disabled = plannedWaypoints.length === 0;
+  appendLog(`Son rota noktası geri alındı (kalan: ${plannedWaypoints.length}).`);
+});
+
 btnMissionClear.addEventListener("click", async () => {
   plannedWaypoints = [];
+  chkRtlComplete.checked = false;
   renderPlannedMission();
+  btnMissionUndo.disabled = true;
 
   try {
     const { status, data } = await postJSON("/api/mission/clear");

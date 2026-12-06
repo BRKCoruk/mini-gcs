@@ -42,6 +42,7 @@ class WaypointPayload(BaseModel):
 
 class MissionUploadRequest(BaseModel):
     waypoints: list[WaypointPayload]
+    rtl_on_complete: bool = False
 
 
 class GCSManager:
@@ -57,6 +58,7 @@ class GCSManager:
         self._backend: str | None = None
         self._endpoint: str | None = None
         self._mission: list[Waypoint] = []
+        self._rtl_on_complete = False
         self._logger = FlightLogger(logs_dir)
         self._log_interval_s = log_interval_s
         self._log_stop_event = threading.Event()
@@ -83,6 +85,7 @@ class GCSManager:
             self._backend = backend
             self._endpoint = endpoint
             self._mission = []
+            self._rtl_on_complete = False
             self._logger.start(prefix=backend)
             self._logger.log(adapter.get_telemetry())
             self._log_stop_event.clear()
@@ -109,6 +112,7 @@ class GCSManager:
             self._backend = None
             self._endpoint = None
             self._mission = []
+            self._rtl_on_complete = False
             self._logger.stop()
 
         if adapter is None:
@@ -142,16 +146,22 @@ class GCSManager:
             return adapter.set_speed(speed_mps)
         return CommandResult(False, action, f"Unknown command: {action}")
 
-    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+    def upload_mission(
+        self,
+        waypoints: list[Waypoint],
+        *,
+        rtl_on_complete: bool = False,
+    ) -> CommandResult:
         """Upload a waypoint list to the connected adapter."""
         with self._lock:
             adapter = self._adapter
         if adapter is None:
             return CommandResult(False, "upload_mission", "No drone is connected.")
-        result = adapter.upload_mission(waypoints)
+        result = adapter.upload_mission(waypoints, rtl_on_complete=rtl_on_complete)
         if result.ok:
             with self._lock:
                 self._mission = list(waypoints)
+                self._rtl_on_complete = bool(rtl_on_complete)
         return result
 
     def start_mission(self) -> CommandResult:
@@ -172,6 +182,7 @@ class GCSManager:
         if result.ok:
             with self._lock:
                 self._mission = []
+                self._rtl_on_complete = False
         return result
 
     def get_state(self) -> dict[str, Any]:
@@ -181,6 +192,7 @@ class GCSManager:
             backend = self._backend
             endpoint = self._endpoint
             mission = [wp.to_dict() for wp in self._mission]
+            rtl_on_complete = self._rtl_on_complete
             log_file = str(self._logger.current_path) if self._logger.current_path else None
             state = TelemetryState() if adapter is None else adapter.get_telemetry()
 
@@ -189,6 +201,7 @@ class GCSManager:
             "endpoint": endpoint,
             "log_file": log_file,
             "mission": mission,
+            "rtl_on_complete": rtl_on_complete,
             "telemetry": state.to_dict(),
         }
 
@@ -269,7 +282,9 @@ def create_app(
     @application.post("/api/mission/upload", response_model=None)
     def upload_mission(req: MissionUploadRequest) -> dict[str, Any] | JSONResponse:
         waypoints = [Waypoint(lat=wp.lat, lon=wp.lon, alt_m=wp.alt_m) for wp in req.waypoints]
-        return _command_response(manager.upload_mission(waypoints))
+        return _command_response(
+            manager.upload_mission(waypoints, rtl_on_complete=req.rtl_on_complete)
+        )
 
     @application.post("/api/mission/start", response_model=None)
     def start_mission() -> dict[str, Any] | JSONResponse:

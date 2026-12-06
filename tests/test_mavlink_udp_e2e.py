@@ -49,12 +49,12 @@ def test_mavlink_udp_end_to_end_handshake_and_mission() -> None:
         speed_res = adapter.set_speed(9.5)
         assert speed_res.ok, speed_res.message
 
-        # Mission handshake: MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK
+        # Mission handshake with rtl_on_complete=True
         waypoints = [
             Waypoint(lat=40.1283, lon=32.9951, alt_m=10.0),
             Waypoint(lat=40.1283, lon=32.9954, alt_m=12.0),
         ]
-        upload_res = adapter.upload_mission(waypoints)
+        upload_res = adapter.upload_mission(waypoints, rtl_on_complete=True)
         assert upload_res.ok, upload_res.message
         assert adapter.get_telemetry().mission_total == 2
 

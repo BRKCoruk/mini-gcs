@@ -196,7 +196,12 @@ class MavlinkDroneAdapter(DroneAdapter):
             success_msg=f"Target speed set to {speed_mps:.1f} m/s.",
         )
 
-    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+    def upload_mission(
+        self,
+        waypoints: list[Waypoint],
+        *,
+        rtl_on_complete: bool = False,
+    ) -> CommandResult:
         """Upload waypoints using the MAVLink mission count/request/ack handshake."""
         if not waypoints:
             return CommandResult(
@@ -216,17 +221,18 @@ class MavlinkDroneAdapter(DroneAdapter):
         if err is not None:
             return err
 
+        total_items = len(waypoints) + (1 if rtl_on_complete else 0)
         self._drain_queue(self._mission_event_queue)
         try:
             conn.mav.mission_count_send(
                 conn.target_system,
                 conn.target_component,
-                len(waypoints),
+                total_items,
             )
         except Exception as exc:
             return CommandResult(False, "upload_mission", f"Failed to send mission count: {exc}")
 
-        deadline = time.monotonic() + self._ack_timeout_s * max(3, len(waypoints) + 2)
+        deadline = time.monotonic() + self._ack_timeout_s * max(3, total_items + 2)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -248,29 +254,41 @@ class MavlinkDroneAdapter(DroneAdapter):
                 seq = value
                 if 0 <= seq < len(waypoints):
                     wp = waypoints[seq]
-                    try:
-                        conn.mav.mission_item_int_send(
-                            conn.target_system,
-                            conn.target_component,
-                            seq,
-                            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-                            mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-                            0,
-                            1,
-                            0,
-                            0,
-                            0,
-                            0,
-                            int(round(wp.lat * 1e7)),
-                            int(round(wp.lon * 1e7)),
-                            float(wp.alt_m),
-                        )
-                    except Exception as exc:
-                        return CommandResult(
-                            False,
-                            "upload_mission",
-                            f"Failed to send waypoint {seq}: {exc}",
-                        )
+                    mav_cmd = mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
+                    lat_int = int(round(wp.lat * 1e7))
+                    lon_int = int(round(wp.lon * 1e7))
+                    alt_m = float(wp.alt_m)
+                elif rtl_on_complete and seq == len(waypoints):
+                    mav_cmd = mavutil.mavlink.MAV_CMD_NAV_RETURN_TO_LAUNCH
+                    lat_int = 0
+                    lon_int = 0
+                    alt_m = 0.0
+                else:
+                    continue
+
+                try:
+                    conn.mav.mission_item_int_send(
+                        conn.target_system,
+                        conn.target_component,
+                        seq,
+                        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                        mav_cmd,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        lat_int,
+                        lon_int,
+                        alt_m,
+                    )
+                except Exception as exc:
+                    return CommandResult(
+                        False,
+                        "upload_mission",
+                        f"Failed to send waypoint {seq}: {exc}",
+                    )
             elif event_kind == "ACK":
                 if value == mavutil.mavlink.MAV_MISSION_ACCEPTED:
                     with self._lock:

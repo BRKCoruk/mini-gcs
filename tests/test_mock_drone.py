@@ -137,3 +137,28 @@ def test_set_speed_updates_flight_groundspeed() -> None:
 
     assert drone.get_telemetry().groundspeed_mps == 10.0
 
+
+def test_auto_mission_with_rtl_on_complete_returns_home_and_lands() -> None:
+    drone = MockDroneAdapter(auto_tick=False, home_lat=40.1281, home_lon=32.9951)
+    drone.connect()
+    drone.arm()
+
+    waypoints = [Waypoint(lat=40.1284, lon=32.9951, alt_m=10.0)]
+    res = drone.upload_mission(waypoints, rtl_on_complete=True)
+    assert res.ok
+    assert "RTL on complete" in res.message
+
+    assert drone.start_mission().ok
+    for _ in range(80):
+        drone.step(0.5)
+        state = drone.get_telemetry()
+        if not state.armed and state.alt_rel_m == 0.0:
+            break
+
+    final_state = drone.get_telemetry()
+    assert final_state.alt_rel_m == 0.0
+    assert final_state.armed is False
+    assert abs(final_state.lat - 40.1281) < 1e-5
+    assert abs(final_state.lon - 32.9951) < 1e-5
+
+

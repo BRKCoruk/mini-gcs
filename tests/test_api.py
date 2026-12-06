@@ -91,7 +91,8 @@ def test_mission_api_upload_start_and_clear(tmp_path: Path) -> None:
                 "waypoints": [
                     {"lat": 40.1283, "lon": 32.9952, "alt_m": 12.0},
                     {"lat": 40.1285, "lon": 32.9955, "alt_m": 15.0},
-                ]
+                ],
+                "rtl_on_complete": True,
             },
         )
         assert upload.status_code == 200
@@ -104,6 +105,7 @@ def test_mission_api_upload_start_and_clear(tmp_path: Path) -> None:
         state = client.get("/api/state").json()
         assert state["telemetry"]["mode"] == "AUTO"
         assert state["telemetry"]["mission_total"] == 2
+        assert state["rtl_on_complete"] is True
         assert len(state["mission"]) == 2
 
         clear = client.post("/api/mission/clear")

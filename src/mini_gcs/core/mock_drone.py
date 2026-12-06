@@ -45,6 +45,7 @@ class MockDroneAdapter(DroneAdapter):
         self._orbit_angle = 0.0
         self._mission_waypoints: list[Waypoint] = []
         self._mission_index = 0
+        self._rtl_on_complete = False
         self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
 
     def connect(self, endpoint: str = "mock://local") -> CommandResult:
@@ -57,6 +58,7 @@ class MockDroneAdapter(DroneAdapter):
             self._target_alt_m = 0.0
             self._mission_waypoints = []
             self._mission_index = 0
+            self._rtl_on_complete = False
             self._cruise_speed_mps = _DEFAULT_CRUISE_SPEED_MPS
             self._state = TelemetryState(
                 connected=True,
@@ -90,6 +92,7 @@ class MockDroneAdapter(DroneAdapter):
             self._target_alt_m = 0.0
             self._mission_waypoints = []
             self._mission_index = 0
+            self._rtl_on_complete = False
             self._state.connected = False
             self._state.armed = False
             self._state.mode = "DISCONNECTED"
@@ -194,7 +197,12 @@ class MockDroneAdapter(DroneAdapter):
                 f"Target speed set to {self._cruise_speed_mps:.1f} m/s.",
             )
 
-    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+    def upload_mission(
+        self,
+        waypoints: list[Waypoint],
+        *,
+        rtl_on_complete: bool = False,
+    ) -> CommandResult:
         """Store a validated list of mission waypoints."""
         with self._lock:
             if err := self._require_connected("upload_mission"):
@@ -214,13 +222,15 @@ class MockDroneAdapter(DroneAdapter):
                     )
             self._mission_waypoints = list(waypoints)
             self._mission_index = 0
+            self._rtl_on_complete = bool(rtl_on_complete)
             self._state.mission_total = len(waypoints)
             self._state.mission_current = 0
             self._state.timestamp_utc = utc_now_iso()
+            suffix = " (RTL on complete)" if self._rtl_on_complete else ""
             return CommandResult(
                 True,
                 "upload_mission",
-                f"Uploaded {len(waypoints)} waypoint(s).",
+                f"Uploaded {len(waypoints)} waypoint(s){suffix}.",
             )
 
     def start_mission(self) -> CommandResult:
@@ -257,6 +267,7 @@ class MockDroneAdapter(DroneAdapter):
                 return err
             self._mission_waypoints = []
             self._mission_index = 0
+            self._rtl_on_complete = False
             self._state.mission_total = 0
             self._state.mission_current = 0
             if self._state.mode == "AUTO":
@@ -349,8 +360,11 @@ class MockDroneAdapter(DroneAdapter):
         if horiz_dist < 1.5 and vert_dist < 0.5:
             self._mission_index += 1
             if self._mission_index >= len(self._mission_waypoints):
-                self._state.mode = "LOITER"
-                self._state.groundspeed_mps = 0.0
+                if self._rtl_on_complete:
+                    self._state.mode = "RTL"
+                else:
+                    self._state.mode = "LOITER"
+                    self._state.groundspeed_mps = 0.0
             else:
                 self._state.mission_current = self._mission_index + 1
 

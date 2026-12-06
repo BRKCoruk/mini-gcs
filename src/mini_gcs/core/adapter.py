@@ -45,7 +45,12 @@ class DroneAdapter(ABC):
         """Set target groundspeed in meters per second."""
 
     @abstractmethod
-    def upload_mission(self, waypoints: list[Waypoint]) -> CommandResult:
+    def upload_mission(
+        self,
+        waypoints: list[Waypoint],
+        *,
+        rtl_on_complete: bool = False,
+    ) -> CommandResult:
         """Upload an ordered list of waypoints to the drone."""
 
     @abstractmethod

@@ -8,6 +8,7 @@ build/
 logs/
 tile_cache/
 samples/
+media/
 .env
 .vscode/
 .DS_Store

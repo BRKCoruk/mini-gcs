@@ -36,6 +36,7 @@ let plannedWaypoints = [];
 let trackPoints = [];
 let hasCenteredOnDrone = false;
 let lastDroneCoords = null;
+let lastSeenStatusText = "";
 let ws = null;
 
 function appendLog(message, level = "info") {
@@ -184,6 +185,11 @@ function updateUI(payload) {
   elCoords.textContent = `${Number(t.lat || 0).toFixed(5)}, ${Number(t.lon || 0).toFixed(5)}`;
   elMissionStatus.textContent = `${t.mission_current ?? 0} / ${t.mission_total ?? 0}`;
 
+  if (t.status_text && t.status_text !== lastSeenStatusText) {
+    lastSeenStatusText = t.status_text;
+    appendLog(`OTOPİLOT: ${t.status_text}`, "err");
+  }
+
   updateMap(t);
 }
 
@@ -258,6 +264,7 @@ btnConnect.addEventListener("click", async () => {
   const backend = backendSelect.value;
   const endpoint = endpointInput.value.trim() || "mock://local";
   hasCenteredOnDrone = false;
+  lastSeenStatusText = "";
 
   try {
     const { status, data } = await postJSON("/api/connect", { backend, endpoint });

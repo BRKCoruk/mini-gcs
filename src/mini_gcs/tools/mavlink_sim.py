@@ -121,6 +121,11 @@ class MavlinkUdpSimulator:
             )
             try:
                 conn.mav.command_ack_send(int(msg.command), mav_result)
+                if not res.ok:
+                    conn.mav.statustext_send(
+                        mavutil.mavlink.MAV_SEVERITY_WARNING,
+                        res.message.encode("utf-8")[:50],
+                    )
             except OSError:
                 pass
             return

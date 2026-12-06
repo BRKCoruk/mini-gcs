@@ -1,3 +1,5 @@
+import csv
+import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -122,5 +124,21 @@ def test_speed_command_api_validation_and_execution(tmp_path: Path) -> None:
         bad_resp = client.post("/api/command", json={"action": "set_speed", "speed_mps": 50.0})
         assert bad_resp.status_code == 400
         assert bad_resp.json()["ok"] is False
+
+
+def test_background_csv_logging_works_without_websocket(tmp_path: Path) -> None:
+    app = create_app(logs_dir=tmp_path, log_interval_s=0.05)
+
+    with TestClient(app) as client:
+        assert client.post("/api/connect", json={"backend": "mock", "endpoint": "mock://bg"}).status_code == 200
+        time.sleep(0.25)
+        assert client.post("/api/disconnect").status_code == 200
+
+    csv_files = list(tmp_path.glob("mock_*.csv"))
+    assert len(csv_files) == 1
+    with csv_files[0].open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) > 1
+
 
 

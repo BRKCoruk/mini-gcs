@@ -36,9 +36,10 @@ def test_mavlink_udp_end_to_end_handshake_and_mission() -> None:
             )
         )
 
-        # Takeoff before arming must be rejected by real COMMAND_ACK
+        # Takeoff before arming must be rejected by real COMMAND_ACK and emit STATUSTEXT
         rejected_takeoff = adapter.takeoff(10.0)
         assert not rejected_takeoff.ok
+        assert _wait_until(lambda: "Arm motors" in adapter.get_telemetry().status_text)
 
         # Arm via real COMMAND_ACK
         assert adapter.arm().ok

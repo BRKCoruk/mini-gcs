@@ -47,13 +47,20 @@ class MissionUploadRequest(BaseModel):
 class GCSManager:
     """Coordinates active drone adapter lifecycle, commands, and flight logging."""
 
-    def __init__(self, logs_dir: Path | str = Path("logs")) -> None:
+    def __init__(
+        self,
+        logs_dir: Path | str = Path("logs"),
+        log_interval_s: float = 0.2,
+    ) -> None:
         self._lock = threading.Lock()
         self._adapter: DroneAdapter | None = None
         self._backend: str | None = None
         self._endpoint: str | None = None
         self._mission: list[Waypoint] = []
         self._logger = FlightLogger(logs_dir)
+        self._log_interval_s = log_interval_s
+        self._log_stop_event = threading.Event()
+        self._log_thread: threading.Thread | None = None
 
     def connect(self, backend: Literal["mock", "mavlink"], endpoint: str) -> CommandResult:
         """Disconnect any active session, connect the requested backend, and start logging."""
@@ -78,11 +85,24 @@ class GCSManager:
             self._mission = []
             self._logger.start(prefix=backend)
             self._logger.log(adapter.get_telemetry())
+            self._log_stop_event.clear()
+            self._log_thread = threading.Thread(
+                target=self._log_loop,
+                name="gcs-flight-logger",
+                daemon=True,
+            )
+            self._log_thread.start()
 
         return result
 
     def disconnect(self) -> CommandResult:
-        """Disconnect the active adapter and stop flight logging."""
+        """Disconnect the active adapter and stop background flight logging."""
+        self._log_stop_event.set()
+        log_thread = self._log_thread
+        self._log_thread = None
+        if log_thread is not None and log_thread.is_alive():
+            log_thread.join(timeout=1.0)
+
         with self._lock:
             adapter = self._adapter
             self._adapter = None
@@ -154,21 +174,15 @@ class GCSManager:
                 self._mission = []
         return result
 
-    def get_state(self, *, record: bool = False) -> dict[str, Any]:
-        """Return connection metadata and latest telemetry, optionally logging to CSV."""
+    def get_state(self) -> dict[str, Any]:
+        """Return connection metadata and latest telemetry."""
         with self._lock:
             adapter = self._adapter
             backend = self._backend
             endpoint = self._endpoint
             mission = [wp.to_dict() for wp in self._mission]
             log_file = str(self._logger.current_path) if self._logger.current_path else None
-
-            if adapter is None:
-                state = TelemetryState()
-            else:
-                state = adapter.get_telemetry()
-                if record and state.connected:
-                    self._logger.log(state)
+            state = TelemetryState() if adapter is None else adapter.get_telemetry()
 
         return {
             "backend": backend,
@@ -178,16 +192,27 @@ class GCSManager:
             "telemetry": state.to_dict(),
         }
 
+    def _log_loop(self) -> None:
+        while not self._log_stop_event.wait(self._log_interval_s):
+            with self._lock:
+                adapter = self._adapter
+                if adapter is None:
+                    continue
+                state = adapter.get_telemetry()
+                if state.connected:
+                    self._logger.log(state)
+
 
 def create_app(
     *,
     logs_dir: Path | str = Path("logs"),
     web_dir: Path | None = None,
     ws_interval_s: float = 0.2,
+    log_interval_s: float = 0.2,
 ) -> FastAPI:
     """Build and configure the FastAPI application for Mini GCS."""
     resolved_web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
-    manager = GCSManager(logs_dir=logs_dir)
+    manager = GCSManager(logs_dir=logs_dir, log_interval_s=log_interval_s)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -259,7 +284,7 @@ def create_app(
         await websocket.accept()
         try:
             while True:
-                await websocket.send_json(manager.get_state(record=True))
+                await websocket.send_json(manager.get_state())
                 await asyncio.sleep(ws_interval_s)
         except WebSocketDisconnect:
             return

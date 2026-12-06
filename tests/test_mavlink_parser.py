@@ -109,3 +109,12 @@ def test_mavlink_mission_current_updates_state() -> None:
     adapter._state.mission_total = 3
     adapter.handle_mavlink_message(FakeMessage("MISSION_CURRENT", seq=1))
     assert adapter.get_telemetry().mission_current == 2
+
+
+def test_mavlink_statustext_bytes_parsed_cleanly() -> None:
+    adapter = MavlinkDroneAdapter()
+    adapter.handle_mavlink_message(
+        FakeMessage("STATUSTEXT", text=b"PreArm: Need 3D Fix\x00\x00\x00")
+    )
+    assert adapter.get_telemetry().status_text == "PreArm: Need 3D Fix"
+

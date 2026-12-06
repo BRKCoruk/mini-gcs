@@ -394,6 +394,16 @@ class MavlinkDroneAdapter(DroneAdapter):
             elif msg_type == "MISSION_CURRENT":
                 seq = int(msg.seq)
                 self._state.mission_current = seq + 1 if self._state.mission_total > 0 else seq
+            elif msg_type == "STATUSTEXT":
+                raw = getattr(msg, "text", "")
+                if isinstance(raw, bytes):
+                    cleaned = raw.decode("utf-8", errors="replace")
+                else:
+                    cleaned = str(raw)
+                cleaned = cleaned.replace("\x00", "").strip()
+                if not cleaned:
+                    return
+                self._state.status_text = cleaned
             else:
                 return
 

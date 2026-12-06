@@ -27,6 +27,7 @@ class TelemetryState:
     gps_satellites: int = 0
     mission_current: int = 0
     mission_total: int = 0
+    status_text: str = ""
     timestamp_utc: str = field(default_factory=utc_now_iso)
 
     def to_dict(self) -> dict[str, Any]:

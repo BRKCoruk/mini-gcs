@@ -30,6 +30,17 @@ const elBattery = document.getElementById("val-battery");
 const elGps = document.getElementById("val-gps");
 const elCoords = document.getElementById("val-coords");
 
+const visionSourceInput = document.getElementById("vision-source");
+const visionColorSelect = document.getElementById("vision-color");
+const btnVisionStart = document.getElementById("btn-vision-start");
+const btnVisionStop = document.getElementById("btn-vision-stop");
+const visionBadge = document.getElementById("vision-badge");
+const visionStreamImg = document.getElementById("vision-stream");
+const visionPlaceholder = document.getElementById("vision-placeholder");
+const elVisionOffset = document.getElementById("val-vision-offset");
+const elVisionFps = document.getElementById("val-vision-fps");
+const elVisionLatency = document.getElementById("val-vision-latency");
+
 let map = null;
 let droneMarker = null;
 let flightTrack = null;
@@ -40,6 +51,7 @@ let trackPoints = [];
 let hasCenteredOnDrone = false;
 let lastDroneCoords = null;
 let lastSeenStatusText = "";
+let lastSeenVisionError = "";
 let wasConnected = false;
 let manualDisconnect = false;
 let ws = null;
@@ -238,7 +250,54 @@ function updateUI(payload) {
     appendLog(`OTOPİLOT: ${t.status_text}`, "err");
   }
 
+  updateVisionUI(payload.vision || {});
   updateMap(t);
+}
+
+function updateVisionUI(v) {
+  const isActive = Boolean(v.active);
+  btnVisionStart.disabled = isActive;
+  btnVisionStop.disabled = !isActive;
+
+  if (isActive) {
+    visionPlaceholder.classList.add("hidden");
+    visionStreamImg.classList.remove("hidden");
+    if (!visionStreamImg.getAttribute("src")) {
+      visionStreamImg.src = `/api/vision/stream?t=${Date.now()}`;
+    }
+
+    if (v.target_locked && v.primary_target) {
+      visionBadge.textContent = "KİLİTLİ";
+      visionBadge.className = "badge badge-online";
+      const dx = Number(v.primary_target.offset_x || 0);
+      const dy = Number(v.primary_target.offset_y || 0);
+      elVisionOffset.textContent = `${dx >= 0 ? "+" : ""}${dx.toFixed(2)}, ${dy >= 0 ? "+" : ""}${dy.toFixed(2)}`;
+    } else {
+      visionBadge.textContent = "TARANIYOR";
+      visionBadge.className = "badge badge-warn";
+      elVisionOffset.textContent = "Hedef yok";
+    }
+    elVisionFps.textContent = `${Number(v.fps || 0).toFixed(1)} FPS`;
+    elVisionLatency.textContent = `${Number(v.latency_ms || 0).toFixed(1)} ms`;
+  } else {
+    if (visionStreamImg.getAttribute("src")) {
+      visionStreamImg.removeAttribute("src");
+    }
+    visionStreamImg.classList.add("hidden");
+    visionPlaceholder.classList.remove("hidden");
+    visionBadge.textContent = "KAPALI";
+    visionBadge.className = "badge badge-offline";
+    elVisionOffset.textContent = "—";
+    elVisionFps.textContent = "0.0 FPS";
+    elVisionLatency.textContent = "0.0 ms";
+  }
+
+  if (v.error && v.error !== lastSeenVisionError) {
+    lastSeenVisionError = v.error;
+    appendLog(`VİZYON: ${v.error}`, "err");
+  } else if (!v.error) {
+    lastSeenVisionError = "";
+  }
 }
 
 function extractResponseMessage(data, status, fallback) {
@@ -432,6 +491,36 @@ btnClearTrack.addEventListener("click", () => {
     flightTrack.setLatLngs([]);
   }
   appendLog("Harita uçuş izi temizlendi.");
+});
+
+btnVisionStart.addEventListener("click", async () => {
+  const source = visionSourceInput.value.trim() || "samples/demo_targets.avi";
+  const targetColor = visionColorSelect.value || "red";
+
+  try {
+    const { status, data } = await postJSON("/api/vision/start", {
+      source,
+      target_color: targetColor,
+      loop_file: true,
+      pace_file: true,
+    });
+    const msg = extractResponseMessage(data, status, "Kamera başlatılamadı.");
+    appendLog(`VİZYON: ${msg}`, data && data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Kamera başlatma hatası: ${err}`, "err");
+  }
+});
+
+btnVisionStop.addEventListener("click", async () => {
+  try {
+    const { status, data } = await postJSON("/api/vision/stop");
+    const msg = extractResponseMessage(data, status, "Kamera durduruldu.");
+    appendLog(`VİZYON: ${msg}`, data && data.ok ? "ok" : "err");
+    await refreshState();
+  } catch (err) {
+    appendLog(`Kamera durdurma hatası: ${err}`, "err");
+  }
 });
 
 initMap();

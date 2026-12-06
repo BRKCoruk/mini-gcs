@@ -12,7 +12,7 @@
     <div class="brand">
       <span class="brand-dot" id="brand-dot"></span>
       <h1>Mini GCS</h1>
-      <span class="version">v0.2</span>
+      <span class="version">v0.3</span>
     </div>
 
     <div class="conn-controls">
@@ -34,16 +34,57 @@
   <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
 
   <main class="workspace">
-    <section class="map-panel">
-      <div class="map-toolbar">
-        <span class="panel-title">Canlı Uçuş Haritası</span>
-        <div class="map-actions">
-          <button id="btn-center" class="btn btn-small" type="button">Drone'a Odakla</button>
-          <button id="btn-clear-track" class="btn btn-small" type="button">İzi Temizle</button>
+    <div class="left-column">
+      <section class="map-panel">
+        <div class="map-toolbar">
+          <span class="panel-title">Canlı Uçuş Haritası</span>
+          <div class="map-actions">
+            <button id="btn-center" class="btn btn-small" type="button">Drone'a Odakla</button>
+            <button id="btn-clear-track" class="btn btn-small" type="button">İzi Temizle</button>
+          </div>
         </div>
-      </div>
-      <div id="map"></div>
-    </section>
+        <div id="map"></div>
+      </section>
+
+      <section class="card vision-panel">
+        <div class="vision-header">
+          <h2 class="panel-title">Canlı Kamera &amp; Hedef Tespiti</h2>
+          <span id="vision-badge" class="badge badge-offline">KAPALI</span>
+        </div>
+
+        <div class="vision-controls">
+          <input id="vision-source" type="text" value="samples/demo_targets.avi" spellcheck="false" title="Video yolu, kamera indeksi (0) veya RTSP URL" />
+          <select id="vision-color" aria-label="Hedef Rengi">
+            <option value="red" selected>Kırmızı Hedef</option>
+            <option value="blue">Mavi Hedef</option>
+            <option value="green">Yeşil Hedef</option>
+            <option value="yellow">Sarı Hedef</option>
+          </select>
+          <button id="btn-vision-start" class="btn btn-primary btn-small" type="button">Kamerayı Başlat</button>
+          <button id="btn-vision-stop" class="btn btn-secondary btn-small" type="button" disabled>Durdur</button>
+        </div>
+
+        <div class="vision-viewport">
+          <img id="vision-stream" class="hidden" alt="Canlı Kamera Akışı" />
+          <div id="vision-placeholder" class="vision-placeholder">Kamera kapalı — kaynak seçip başlatın</div>
+        </div>
+
+        <div class="vision-metrics">
+          <div class="metric">
+            <span class="metric-label">Merkez Sapma (dx, dy)</span>
+            <span class="metric-value" id="val-vision-offset">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Kare Hızı</span>
+            <span class="metric-value" id="val-vision-fps">0.0 FPS</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">İşlem Gecikmesi</span>
+            <span class="metric-value" id="val-vision-latency">0.0 ms</span>
+          </div>
+        </div>
+      </section>
+    </div>
 
     <aside class="side-panel">
       <section class="card">

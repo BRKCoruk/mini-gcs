@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -25,6 +25,7 @@ from mini_gcs.core import (
     TelemetryState,
     Waypoint,
 )
+from mini_gcs.vision import VisionPipeline
 
 
 class ConnectRequest(BaseModel):
@@ -47,6 +48,13 @@ class WaypointPayload(BaseModel):
 class MissionUploadRequest(BaseModel):
     waypoints: list[WaypointPayload]
     rtl_on_complete: bool = False
+
+
+class VisionStartRequest(BaseModel):
+    source: str = "samples/demo_targets.avi"
+    target_color: str = "red"
+    loop_file: bool = True
+    pace_file: bool = True
 
 
 class GCSManager:
@@ -233,16 +241,19 @@ def create_app(
     resolved_web_dir = web_dir or (Path(__file__).resolve().parent.parent / "web")
     resolved_tile_cache = Path(tile_cache_dir)
     manager = GCSManager(logs_dir=logs_dir, log_interval_s=log_interval_s)
+    vision = VisionPipeline(logs_dir=logs_dir)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            vision.stop()
             manager.disconnect()
 
-    application = FastAPI(title="Mini GCS", version="0.2.0", lifespan=lifespan)
+    application = FastAPI(title="Mini GCS", version="0.3.0", lifespan=lifespan)
     application.state.gcs_manager = manager
+    application.state.vision_pipeline = vision
 
     if resolved_web_dir.is_dir():
         application.mount(
@@ -258,9 +269,14 @@ def create_app(
             return FileResponse(index_path)
         return {"status": "ok", "message": "Mini GCS API is running."}
 
+    def _full_state() -> dict[str, Any]:
+        payload = manager.get_state()
+        payload["vision"] = vision.get_state().to_dict()
+        return payload
+
     @application.get("/api/state")
     def get_state() -> dict[str, Any]:
-        return manager.get_state()
+        return _full_state()
 
     def _command_response(result: CommandResult) -> dict[str, Any] | JSONResponse:
         payload = result.to_dict()
@@ -300,6 +316,53 @@ def create_app(
     @application.post("/api/mission/clear", response_model=None)
     def clear_mission() -> dict[str, Any] | JSONResponse:
         return _command_response(manager.clear_mission())
+
+    @application.get("/api/vision/state")
+    def get_vision_state() -> dict[str, Any]:
+        return vision.get_state().to_dict()
+
+    @application.post("/api/vision/start", response_model=None)
+    def start_vision(req: VisionStartRequest) -> dict[str, Any] | JSONResponse:
+        return _command_response(
+            vision.start(
+                req.source,
+                req.target_color,
+                loop_file=req.loop_file,
+                pace_file=req.pace_file,
+            )
+        )
+
+    @application.post("/api/vision/stop")
+    def stop_vision() -> dict[str, Any]:
+        return vision.stop().to_dict()
+
+    @application.get("/api/vision/stream", response_model=None)
+    def stream_vision() -> StreamingResponse | Response:
+        if not vision.get_state().active:
+            return Response(status_code=204)
+
+        def _mjpeg_generator() -> Any:
+            last_count = 0
+            while True:
+                frame_count, jpeg, active = vision.wait_for_frame(last_count, timeout_s=0.5)
+                if not active and jpeg is None:
+                    break
+                if jpeg is not None and frame_count > last_count:
+                    last_count = frame_count
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                        + jpeg
+                        + b"\r\n"
+                    )
+                if not active:
+                    break
+
+        return StreamingResponse(
+            _mjpeg_generator(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+        )
 
     @application.get("/api/tiles/{z}/{x}/{y}.png", response_model=None)
     def get_map_tile(z: int, x: int, y: int) -> FileResponse | Response:
@@ -355,7 +418,7 @@ def create_app(
         await websocket.accept()
         try:
             while True:
-                await websocket.send_json(manager.get_state())
+                await websocket.send_json(_full_state())
                 await asyncio.sleep(ws_interval_s)
         except WebSocketDisconnect:
             return

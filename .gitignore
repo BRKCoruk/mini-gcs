@@ -7,6 +7,7 @@ dist/
 build/
 logs/
 tile_cache/
+samples/
 .env
 .vscode/
 .DS_Store

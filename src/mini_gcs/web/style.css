@@ -173,6 +173,16 @@ input[type="number"] {
   border: 1px solid rgba(16, 185, 129, 0.4);
 }
 
+.badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.hidden {
+  display: none !important;
+}
+
 .alert-banner {
   padding: 9px 20px;
   font-size: 0.88rem;
@@ -214,6 +224,13 @@ input[type="number"] {
   min-height: 0;
 }
 
+.left-column {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+
 .map-panel {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -221,7 +238,8 @@ input[type="number"] {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 460px;
+  flex: 1;
+  min-height: 340px;
 }
 
 .map-toolbar {
@@ -239,12 +257,85 @@ input[type="number"] {
 
 #map {
   flex: 1;
-  min-height: 400px;
+  min-height: 300px;
   background-color: #0f172a;
   background-image:
     linear-gradient(rgba(56, 189, 248, 0.08) 1px, transparent 1px),
     linear-gradient(90deg, rgba(56, 189, 248, 0.08) 1px, transparent 1px);
   background-size: 40px 40px;
+}
+
+.vision-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vision-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vision-header .panel-title {
+  margin-bottom: 0;
+}
+
+.vision-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+#vision-source {
+  flex: 1;
+  min-width: 190px;
+  background: var(--panel-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+#vision-color {
+  background: var(--panel-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.vision-viewport {
+  height: 220px;
+  background: #090e17;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+#vision-stream {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vision-placeholder {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.vision-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
 }
 
 .side-panel {

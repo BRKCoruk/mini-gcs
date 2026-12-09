@@ -1,19 +1,51 @@
-# Mini Yer Kontrol İstasyonu (Mini GCS)
+# Mini Ground Control Station (`mini-gcs`)
 
-ASEC / TEKNOFEST İHA yazılım hazırlığı kapsamında geliştirilen; sade, modüler ve ileride otonom görev veya görüntü işleme projelerine doğrudan bağlanabilecek mini yer kontrol istasyonu.
+[![CI](https://github.com/BRKCoruk/mini-gcs/actions/workflows/ci.yml/badge.svg)](https://github.com/BRKCoruk/mini-gcs/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-## Modül Yapısı
+> Türkçe dokümantasyon için: [README.tr.md](./README.tr.md)
 
-- `src/mini_gcs/core/`: İHA/simülasyon bağlantısı (`MockDroneAdapter` ve `MavlinkDroneAdapter`), ortak telemetri veri modelleri ve CSV uçuş kaydı (`FlightLogger`).
-- `src/mini_gcs/vision/`: Canlı kamera/video hattı (`VisionPipeline`), takılabilir hedef tespit arayüzü (`TargetDetector`, `ColorTargetDetector`), normalize eksen verileri ve kare bazlı CSV kaydı (`VisionLogger`).
-- `src/mini_gcs/guidance/`: 10 Hz otonom hedef takip motoru (`GuidanceEngine`), görsel güdüm kontrolcüsü (`VisualServoController`), hız/irtifa güvenlik kilitleri ve `logs/guidance_*.csv` kaydı (`GuidanceLogger`).
-- `src/mini_gcs/server/`: FastAPI tabanlı REST komut uçları (`set_mode` dahil), `/api/vision/*` MJPEG, `/api/guidance/*`, güvenli `/api/logs*` tekrar uçları ve saniyede 5 Hz WebSocket telemetri yayını.
-- `src/mini_gcs/web/`: Kurulum gerektirmeyen QGroundControl tarzı kokpit arayüzü (tam ekran Harita ↔ PiP Kamera geçişi, saf SVG Yapay Ufuk PFD, Uçuş Öncesi Kontrol şeridi, 4 sekmeli kontrol paneli ve CSV uçuş tekrarı).
-- `src/mini_gcs/tools/`: Yerel MAVLink v2 UDP test simülatörü (`mavlink_sim.py`) ve örnek hedef videosu üreticisi (`sample_video.py`).
+A modular, browser-based **UAV Ground Control Station (GCS)** built with Python, FastAPI, `pymavlink`, OpenCV, and Leaflet. Designed for clean separation between flight control, computer vision, closed-loop visual guidance, and cockpit visualization—validated live against **ArduPilot Copter SITL**.
 
-## Kurulum
+---
 
-### Windows (PowerShell)
+## Key Capabilities
+
+- **MAVLink Flight & Mission Control (`pymavlink`):**
+  - `ARM / DISARM`, `TAKEOFF`, `LAND`, `RTL`, flight mode switching (`STABILIZE`, `ALT_HOLD`, `LOITER`, `GUIDED`, `LAND`, `RTL`) with `COMMAND_ACK` verification.
+  - Interactive map waypoint mission upload (`MISSION_COUNT` / `MISSION_REQUEST_INT` / `MISSION_ITEM_INT` / `MISSION_ACK`), configurable cruise speed (`MAV_CMD_DO_CHANGE_SPEED`), and optional RTL on mission completion.
+- **Real-Time Vision Pipeline (`OpenCV`):**
+  - Pluggable `TargetDetector` interface (`ColorTargetDetector` with dual-range HSV + morphological filtering), normalized target offset `(dx, dy)` in `[-1.0, +1.0]`, live MJPEG stream (`/api/vision/stream`), and fail-safe stall shutdown.
+- **Closed-Loop Visual Servoing & Safety Interlocks:**
+  - 10 Hz `GuidanceEngine` sending body-frame velocity/yaw-rate commands (`MAV_FRAME_BODY_OFFSET_NED`) for both **forward-facing** and **downward-facing** camera mounts.
+  - Hard safety interlocks: pilot mode override (exiting `GUIDED`), altitude envelope (`2.0–50.0 m`), low-battery guard (`<= 20%`), target-loss (`3.0 s`) and stale-frame (`2.0 s`) timeouts, plus one-click emergency brake `(0, 0, 0, 0)`.
+- **Cockpit UI v2 & Offline Readiness:**
+  - Pure SVG **Primary Flight Display (PFD)** driven by live MAVLink `ATTITUDE` and `VFR_HUD` telemetry.
+  - Full-screen **Map ↔ PiP Camera** swap, vendored Leaflet 1.9.4 assets, local disk tile cache proxy with tactical grid fallback, Pre-Flight Check bar, and secure **CSV Flight Replay** (locked while a live drone is connected).
+- **Observability:** Automatic background CSV logging for telemetry (`logs/flight_*.csv`), vision detections (`logs/vision_*.csv`), and guidance commands (`logs/guidance_*.csv`).
+
+---
+
+## Architecture
+
+```text
+src/mini_gcs/
+├── core/       # DroneAdapter interface, MavlinkDroneAdapter, MockDroneAdapter, telemetry models, FlightLogger
+├── vision/     # VisionPipeline, TargetDetector / ColorTargetDetector, VisionLogger
+├── guidance/   # 10 Hz GuidanceEngine, VisualServoController, safety interlocks, GuidanceLogger
+├── server/     # FastAPI REST endpoints (/api/vision/*, /api/guidance/*, /api/logs*), 5 Hz WebSocket telemetry
+├── web/        # Zero-build cockpit UI (SVG PFD, Leaflet map, PiP camera, 4-tab control panel, CSV replay)
+└── tools/      # Local MAVLink v2 UDP simulator (mavlink_sim.py) & synthetic target video generator (sample_video.py)
+```
+
+---
+
+## Quick Start
+
+### 1. Install
+
+**Windows (PowerShell):**
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
@@ -21,7 +53,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\pytest.exe -v
 ```
 
-### Ubuntu / Linux
+**Ubuntu / Linux:**
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
@@ -29,32 +61,37 @@ python3 -m venv .venv
 .venv/bin/pytest -v
 ```
 
-## Çalıştırma ve Kullanım
-
-Sunucuyu başlatın:
+### 2. Run the Ground Control Station
 
 - **Windows:** `.\.venv\Scripts\python.exe -m mini_gcs`
 - **Ubuntu / Linux:** `.venv/bin/python -m mini_gcs`
 
-Ardından tarayıcıda `http://127.0.0.1:8000` adresini açın:
-- **Mock Simülatör (Kurulumsuz):** Kaynak olarak `Mock Simülatör` (`mock://local`) seçili iken **Bağlan -> ARM -> TAKEOFF -> LAND / RTL** akışını doğrudan deneyebilirsiniz.
-- **ArduPilot SITL / Pixhawk:** Kaynak olarak `MAVLink UDP/Serial` seçip adres kutusuna `udp:127.0.0.1:14550` (veya `tcp:127.0.0.1:5760` / seri port) girerek bağlanabilirsiniz.
-- **Gerçek ArduPilot SITL (Windows WSL2 `Ubuntu-24.04`):**
-  1. Terminal 1 (ArduPilot Copter SITL):
-     ```powershell
-     wsl -d Ubuntu-24.04 -u root -- bash -lc "cd /opt/ardupilot-sitl && ./arducopter --wipe --model quad --defaults copter.parm --home 40.1281,32.9951,950,0 --serial0 tcp:0"
-     ```
-  2. Terminal 2 (Mini GCS): `.\.venv\Scripts\python.exe -m mini_gcs` -> Kaynak: `MAVLink UDP/Serial`, Adres: `tcp:127.0.0.1:5760` -> ~25-30 sn EKF/GPS kilidinden sonra **ARM -> TAKEOFF / Rota**.
-- **Yerel MAVLink UDP Testi (ArduPilot SITL olmadan):** Gerçek `COMMAND_ACK` ve rota el sıkışmasını iki terminalde test etmek için:
-  1. Terminal 1: `.\.venv\Scripts\python.exe -m mini_gcs.tools.mavlink_sim` (Ubuntu: `.venv/bin/python -m mini_gcs.tools.mavlink_sim`)
-  2. Terminal 2: `.\.venv\Scripts\python.exe -m mini_gcs` -> Tarayıcıda `MAVLink UDP/Serial` (`udp:127.0.0.1:14550`) seçip **Bağlan** butonuna basın.
-- **Uçuş, Görüntü ve Güdüm Kayıtları:** Her aktif bağlantıda telemetri (`logs/flight_*.csv`), aktif kamerada hedef tespiti (`logs/vision_*.csv`), otonom takipte ise üretilen hız/yaw komutları (`logs/guidance_*.csv`) otomatik kaydedilir.
-- **Canlı Kamera ve Hedef Tespiti (Faz 2):**
-  1. Fiziksel kamera yoksa örnek test videosu üretin: `.\.venv\Scripts\python.exe -m mini_gcs.tools.sample_video` (`samples/demo_targets.avi` oluşturur).
-  2. Tarayıcıdaki **Canlı Kamera & Hedef Tespiti** kartından kaynağı (`samples/demo_targets.avi`, kamera indeksi `0` veya RTSP URL) ve hedef rengini (`Kırmızı` / `Mavi` / `Yeşil` / `Sarı`) seçip **Kamerayı Başlat** butonuna basın; merkez sapma `(dx, dy)` (`-1.0 .. +1.0`), FPS ve işlem gecikmesi (`ms`) canlı izlenir.
-- **Otonom Hedef Takibi (Faz 3):**
-  1. Drone bağlı, `ARM` edilmiş, `GUIDED` modda (`>= 2.0 m` ve `<= 50.0 m` irtifada), pil `%20` üstünde ve kamera akışı aktif iken sağ paneldeki **Otonom Hedef Takibi** kartından kamera yerleşimini (`Öne Bakan` veya `Aşağı Bakan`) seçip **Takibi Başlat** butonuna basın.
-  2. Güvenlik kilitleri: Uçuş modu `GUIDED` dışına çıkarsa (pilot müdahalesi), hedef `3.0 sn` kaybolursa, kamera karesi `2.0 sn` donarsa, pil `%20` altına düşerse veya **Takibi Kes (Acil Dur)** butonuna basılırsa sistem anında `(0, 0, 0, 0)` fren gönderip güvenli beklemeye geçer.
-- **Kokpit Arayüzü v2 ve Uçuş Tekrarı (Faz 4):**
-  - Sağ üstteki **Yapay Ufuk (PFD)** gerçek MAVLink `ATTITUDE` (`roll`, `pitch`) ve `VFR_HUD` (`climb`, `groundspeed`, `heading`) verilerini gösterir; **Harita ↔ Kamera Değiştir** butonuyla kamera ana sahneye alınıp harita köşeye küçültülebilir.
-  - **Kayıt** sekmesinden geçmiş uçuş CSV kayıtları (`logs/*.csv`) harita ve PFD üzerinde tekrar oynatılabilir (canlı drone bağlıyken güvenlik nedeniyle devre dışıdır).
+Open `http://127.0.0.1:8000` in your browser.
+
+### 3. Connection Modes
+
+- **Mock Simulator (zero setup):** Select `mock://local` in the UI to test cockpit controls, PFD, mission UI, and CSV replay immediately.
+- **ArduPilot Copter SITL:** Connect via `MAVLink UDP/Serial` using `tcp:127.0.0.1:5760` or `udp:127.0.0.1:14550`.
+- **Local MAVLink v2 UDP Test Sim (without SITL):**
+  ```bash
+  python -m mini_gcs.tools.mavlink_sim
+  ```
+  Then connect to `udp:127.0.0.1:14550` in the UI.
+- **Synthetic Vision Test Video:**
+  ```bash
+  python -m mini_gcs.tools.sample_video
+  ```
+  Generates `samples/demo_targets.avi` for deterministic vision and guidance testing.
+
+---
+
+## Verification & Hardware Scope
+
+- **Verified:** Automated test suite (**46 passing `pytest` tests** covering MAVLink parsing/encoding, vision record-replay, guidance interlocks, cockpit API security, and CSV replay) + live closed-loop flight validation against **ArduPilot Copter SITL** (`ARM -> TAKEOFF -> SET_SPEED -> AUTO MISSION -> Visual Servoing -> LOITER -> RTL`).
+- **Pending Field Hardware:** Physical Pixhawk serial connection, live USB/RTSP camera feeds, and 3D optical closed-loop flight (Gazebo / outdoor range) are not yet field-tested.
+
+---
+
+## License
+
+MIT License — see [LICENSE](./LICENSE).
